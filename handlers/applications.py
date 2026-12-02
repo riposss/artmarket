@@ -373,9 +373,11 @@ async def accept_artist(
 
     await callback.message.answer(
         "✅ Вы успешно выбрали художника!\n\n"
-        "Заказ переведён в статус «В работе»."
+        "Обсудите с ним детали заказа и условия оплаты.\n\n"
+        "Художник сможет начать работу "
+        "через раздел «🤝 Мои сделки»."
     )
-
+    
     order = await get_order(application["order_id"])
 
     contact = ""
@@ -392,6 +394,11 @@ async def accept_artist(
         f"💰 Цена: {application['price']} ₽\n"
         f"⏳ Срок: {application['deadline']}"
         + contact
+        + "\n\n"
+        "Обсудите детали с заказчиком.\n"
+        "Когда будете готовы приступить, "
+        "откройте «🤝 Мои сделки» "
+        "и нажмите «Начать работу»."
     )
 
 @router.callback_query(

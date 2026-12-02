@@ -1,7 +1,5 @@
 import aiosqlite
-
-import aiosqlite
-
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 
@@ -9,9 +7,28 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 
 DB_NAME = BASE_DIR / "artmarket.db"
 
+@asynccontextmanager
+async def get_db():
+
+    async with aiosqlite.connect(DB_NAME) as db:
+
+        await db.execute("PRAGMA foreign_keys = ON")
+        await db.execute("PRAGMA busy_timeout = 5000")
+
+        yield db
+
 
 async def init_db():
-    async with aiosqlite.connect(DB_NAME) as db:
+    async with get_db() as db:
+
+        await db.execute("""
+            CREATE TABLE IF NOT EXISTS users (
+                id INTEGER PRIMARY KEY,
+                username TEXT,
+                full_name TEXT,
+                created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+            )
+        """)
 
         await db.execute("""
             CREATE TABLE IF NOT EXISTS portfolio (
@@ -147,11 +164,81 @@ async def init_db():
             )
         """)
 
+        await db.execute("""
+            CREATE TABLE IF NOT EXISTS cancellation_requests (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                order_id INTEGER NOT NULL,
+                requester_id INTEGER NOT NULL,
+                reason TEXT NOT NULL,
+
+                status TEXT NOT NULL DEFAULT 'pending',
+
+                created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+                resolved_at DATETIME,
+                reminder_sent INTEGER DEFAULT 0,
+
+                FOREIGN KEY (order_id) REFERENCES orders(id),
+                FOREIGN KEY (requester_id) REFERENCES users(id)
+            )
+        """)
+
+        async with db.execute(
+            "PRAGMA table_info(cancellation_requests)"
+        ) as cursor:
+
+            columns = await cursor.fetchall()
+
+        column_names = [
+            column[1] for column in columns
+        ]
+
+        if "reminder_at" not in column_names:
+
+            await db.execute("""
+                ALTER TABLE cancellation_requests
+                ADD COLUMN reminder_at DATETIME
+            """)
+
+        await db.execute("""
+            CREATE UNIQUE INDEX IF NOT EXISTS
+                unique_pending_cancellation
+            ON cancellation_requests(order_id)
+            WHERE status = 'pending'
+        """)
+
+        async with db.execute(
+            "PRAGMA table_info(orders)"
+        ) as cursor:
+
+            columns = await cursor.fetchall()
+
+        column_names = [
+            column[1] for column in columns
+        ]
+
+        if "ever_submitted" not in column_names:
+
+            await db.execute("""
+                ALTER TABLE orders
+                ADD COLUMN ever_submitted
+                INTEGER NOT NULL DEFAULT 0
+            """)
+
+            await db.execute("""
+                UPDATE orders
+                SET ever_submitted = 1
+                WHERE status IN (
+                    'in_progress',
+                    'submitted',
+                    'completed'
+                )
+            """)
+
         await db.commit()
 
 
 async def add_user(user_id, username, full_name):
-    async with aiosqlite.connect(DB_NAME) as db:
+    async with get_db() as db:
 
         await db.execute("""
             INSERT INTO users (id, username, full_name)
@@ -167,7 +254,7 @@ async def add_user(user_id, username, full_name):
 async def add_artist(user_id, nickname, style,
                      description, price, deadline):
 
-    async with aiosqlite.connect(DB_NAME) as db:
+    async with get_db() as db:
 
         await db.execute("""
             INSERT INTO artists (
@@ -190,7 +277,7 @@ async def add_artist(user_id, nickname, style,
 
 
 async def get_artist(user_id):
-    async with aiosqlite.connect(DB_NAME) as db:
+    async with get_db() as db:
 
         db.row_factory = aiosqlite.Row
 
@@ -203,7 +290,7 @@ async def get_artist(user_id):
 
 async def add_artwork(user_id, file_id, description):
 
-    async with aiosqlite.connect(DB_NAME) as db:
+    async with get_db() as db:
 
         cursor = await db.execute("""
             INSERT INTO portfolio (user_id, file_id, description)
@@ -224,7 +311,7 @@ async def add_artwork(user_id, file_id, description):
 
 async def get_portfolio(user_id):
 
-    async with aiosqlite.connect(DB_NAME) as db:
+    async with get_db() as db:
 
         db.row_factory = aiosqlite.Row
 
@@ -239,7 +326,7 @@ async def get_portfolio(user_id):
 
 async def delete_artwork(artwork_id, user_id):
 
-    async with aiosqlite.connect(DB_NAME) as db:
+    async with get_db() as db:
 
         await db.execute("BEGIN IMMEDIATE")
 
@@ -270,7 +357,7 @@ async def delete_artwork(artwork_id, user_id):
     
 async def get_artists():
 
-    async with aiosqlite.connect(DB_NAME) as db:
+    async with get_db() as db:
 
         db.row_factory = aiosqlite.Row
 
@@ -290,7 +377,7 @@ async def get_artists():
 
 async def count_artists():
 
-    async with aiosqlite.connect(DB_NAME) as db:
+    async with get_db() as db:
 
         async with db.execute("""
             SELECT COUNT(*) FROM artists
@@ -302,7 +389,7 @@ async def count_artists():
 
 async def add_favorite(user_id, artist_id):
 
-    async with aiosqlite.connect(DB_NAME) as db:
+    async with get_db() as db:
 
         cursor = await db.execute("""
             INSERT OR IGNORE INTO favorites (
@@ -324,7 +411,7 @@ async def add_favorite(user_id, artist_id):
 
 async def remove_favorite(user_id, artist_id):
 
-    async with aiosqlite.connect(DB_NAME) as db:
+    async with get_db() as db:
 
         await db.execute("""
             DELETE FROM favorites
@@ -336,7 +423,7 @@ async def remove_favorite(user_id, artist_id):
 
 async def get_favorites(user_id):
 
-    async with aiosqlite.connect(DB_NAME) as db:
+    async with get_db() as db:
 
         db.row_factory = aiosqlite.Row
 
@@ -395,7 +482,7 @@ async def add_order(
     style, budget, deadline, reference_id
 ):
 
-    async with aiosqlite.connect(DB_NAME) as db:
+    async with get_db() as db:
 
         await db.execute("BEGIN IMMEDIATE")
 
@@ -429,7 +516,7 @@ async def add_order(
 
 async def get_orders():
 
-    async with aiosqlite.connect(DB_NAME) as db:
+    async with get_db() as db:
 
         db.row_factory = aiosqlite.Row
 
@@ -449,7 +536,7 @@ async def get_orders():
 
 async def get_order(order_id):
 
-    async with aiosqlite.connect(DB_NAME) as db:
+    async with get_db() as db:
 
         db.row_factory = aiosqlite.Row
 
@@ -465,7 +552,7 @@ async def get_order(order_id):
 
 async def get_my_orders(user_id):
 
-    async with aiosqlite.connect(DB_NAME) as db:
+    async with get_db() as db:
 
         db.row_factory = aiosqlite.Row
 
@@ -480,7 +567,7 @@ async def get_my_orders(user_id):
 
 async def close_order(order_id, user_id):
 
-    async with aiosqlite.connect(DB_NAME) as db:
+    async with get_db() as db:
 
         cursor = await db.execute("""
             UPDATE orders
@@ -510,24 +597,34 @@ async def add_application(
     deadline, message
 ):
 
-    async with aiosqlite.connect(DB_NAME) as db:
+    async with get_db() as db:
 
         cursor = await db.execute("""
             INSERT OR IGNORE INTO applications (
                 order_id, artist_id, price,
                 deadline, message
             )
+
             SELECT ?, ?, ?, ?, ?
+
             WHERE EXISTS (
                 SELECT 1 FROM orders
                 WHERE id = ?
                 AND status = 'open'
                 AND user_id != ?
+                AND user_id NOT IN (
+                    SELECT user_id FROM banned_users
+                )
             )
+
             AND EXISTS (
                 SELECT 1 FROM artists
                 WHERE user_id = ?
+                AND user_id NOT IN (
+                    SELECT user_id FROM banned_users
+                )
             )
+
         """, (
             order_id, artist_id, price,
             deadline, message,
@@ -540,11 +637,10 @@ async def add_application(
             return cursor.lastrowid
 
         return None
-
-
+    
 async def get_application(application_id):
 
-    async with aiosqlite.connect(DB_NAME) as db:
+    async with get_db() as db:
 
         db.row_factory = aiosqlite.Row
 
@@ -567,7 +663,7 @@ async def get_application(application_id):
 
 async def get_order_applications(order_id, customer_id):
 
-    async with aiosqlite.connect(DB_NAME) as db:
+    async with get_db() as db:
 
         db.row_factory = aiosqlite.Row
 
@@ -592,7 +688,7 @@ async def get_order_applications(order_id, customer_id):
 
 async def get_my_applications(artist_id):
 
-    async with aiosqlite.connect(DB_NAME) as db:
+    async with get_db() as db:
 
         db.row_factory = aiosqlite.Row
 
@@ -609,24 +705,37 @@ async def get_my_applications(artist_id):
 
 async def accept_application(application_id, customer_id):
 
-    async with aiosqlite.connect(DB_NAME) as db:
+    async with get_db() as db:
 
         await db.execute("BEGIN IMMEDIATE")
 
         async with db.execute("""
             SELECT applications.order_id
+
             FROM applications
+
             JOIN orders
                 ON applications.order_id = orders.id
+
             WHERE applications.id = ?
             AND applications.status = 'pending'
             AND orders.user_id = ?
             AND orders.status = 'open'
+
+            AND applications.artist_id NOT IN (
+                SELECT user_id FROM banned_users
+            )
+
+            AND orders.user_id NOT IN (
+                SELECT user_id FROM banned_users
+            )
+
         """, (application_id, customer_id)) as cursor:
 
             application = await cursor.fetchone()
 
         if not application:
+
             await db.rollback()
             return False
 
@@ -648,10 +757,9 @@ async def accept_application(application_id, customer_id):
 
         await db.execute("""
             UPDATE orders
-            SET status = 'in_progress'
+            SET status = 'assigned'
             WHERE id = ?
         """, (order_id,))
-
         await db.commit()
 
         return True
@@ -659,7 +767,7 @@ async def accept_application(application_id, customer_id):
 
 async def reject_application(application_id, customer_id):
 
-    async with aiosqlite.connect(DB_NAME) as db:
+    async with get_db() as db:
 
         cursor = await db.execute("""
             UPDATE applications
@@ -680,7 +788,7 @@ async def reject_application(application_id, customer_id):
 
 async def get_deals(user_id):
 
-    async with aiosqlite.connect(DB_NAME) as db:
+    async with get_db() as db:
 
         db.row_factory = aiosqlite.Row
 
@@ -723,7 +831,7 @@ async def get_deals(user_id):
 
 async def get_deal(order_id):
 
-    async with aiosqlite.connect(DB_NAME) as db:
+    async with get_db() as db:
 
         db.row_factory = aiosqlite.Row
 
@@ -752,11 +860,13 @@ async def get_deal(order_id):
 
 async def submit_deal(order_id, artist_id):
 
-    async with aiosqlite.connect(DB_NAME) as db:
+    async with get_db() as db:
 
         cursor = await db.execute("""
             UPDATE orders
-            SET status = 'submitted'
+
+            SET status = 'submitted',
+                ever_submitted = 1
 
             WHERE id = ?
             AND status = 'in_progress'
@@ -773,11 +883,12 @@ async def submit_deal(order_id, artist_id):
         await db.commit()
 
         return cursor.rowcount == 1
-
-
+    
 async def complete_deal(order_id, customer_id):
 
-    async with aiosqlite.connect(DB_NAME) as db:
+    async with get_db() as db:
+
+        await db.execute("BEGIN IMMEDIATE")
 
         cursor = await db.execute("""
             UPDATE orders
@@ -789,14 +900,29 @@ async def complete_deal(order_id, customer_id):
 
         """, (order_id, customer_id))
 
+        if cursor.rowcount != 1:
+
+            await db.rollback()
+            return False
+
+        await db.execute("""
+            UPDATE cancellation_requests
+            SET status = 'superseded',
+                resolved_at = CURRENT_TIMESTAMP
+
+            WHERE order_id = ?
+            AND status = 'pending'
+
+        """, (order_id,))
+
         await db.commit()
 
-        return cursor.rowcount == 1
+        return True
 
 
 async def return_deal(order_id, customer_id):
 
-    async with aiosqlite.connect(DB_NAME) as db:
+    async with get_db() as db:
 
         cursor = await db.execute("""
             UPDATE orders
@@ -816,7 +942,7 @@ async def add_review(
     order_id, customer_id, rating, comment
 ):
 
-    async with aiosqlite.connect(DB_NAME) as db:
+    async with get_db() as db:
 
         cursor = await db.execute("""
             INSERT OR IGNORE INTO reviews (
@@ -855,7 +981,7 @@ async def add_review(
 
 async def get_review(order_id):
 
-    async with aiosqlite.connect(DB_NAME) as db:
+    async with get_db() as db:
 
         db.row_factory = aiosqlite.Row
 
@@ -869,7 +995,7 @@ async def get_review(order_id):
 
 async def get_artist_reviews(artist_id):
 
-    async with aiosqlite.connect(DB_NAME) as db:
+    async with get_db() as db:
 
         db.row_factory = aiosqlite.Row
 
@@ -896,7 +1022,7 @@ async def get_artist_reviews(artist_id):
 
 async def get_artist_stats(artist_id):
 
-    async with aiosqlite.connect(DB_NAME) as db:
+    async with get_db() as db:
 
         async with db.execute("""
             SELECT AVG(rating), COUNT(*)
@@ -930,7 +1056,7 @@ async def get_artist_stats(artist_id):
 
 async def get_gallery(sort="new", style=None):
 
-    async with aiosqlite.connect(DB_NAME) as db:
+    async with get_db() as db:
 
         db.row_factory = aiosqlite.Row
 
@@ -984,7 +1110,7 @@ async def get_gallery(sort="new", style=None):
 
 async def has_like(user_id, artwork_id):
 
-    async with aiosqlite.connect(DB_NAME) as db:
+    async with get_db() as db:
 
         async with db.execute("""
             SELECT 1 FROM likes
@@ -997,7 +1123,7 @@ async def has_like(user_id, artwork_id):
 
 async def toggle_like(user_id, artwork_id):
 
-    async with aiosqlite.connect(DB_NAME) as db:
+    async with get_db() as db:
 
         await db.execute("BEGIN IMMEDIATE")
 
@@ -1042,7 +1168,7 @@ async def toggle_like(user_id, artwork_id):
 
 async def ban_user(user_id, reason):
 
-    async with aiosqlite.connect(DB_NAME) as db:
+    async with get_db() as db:
 
         await db.execute("""
             INSERT INTO banned_users (user_id, reason)
@@ -1058,7 +1184,7 @@ async def ban_user(user_id, reason):
 
 async def unban_user(user_id):
 
-    async with aiosqlite.connect(DB_NAME) as db:
+    async with get_db() as db:
 
         cursor = await db.execute("""
             DELETE FROM banned_users
@@ -1072,7 +1198,7 @@ async def unban_user(user_id):
 
 async def get_ban(user_id):
 
-    async with aiosqlite.connect(DB_NAME) as db:
+    async with get_db() as db:
 
         db.row_factory = aiosqlite.Row
 
@@ -1086,7 +1212,7 @@ async def get_ban(user_id):
 
 async def user_exists(user_id):
 
-    async with aiosqlite.connect(DB_NAME) as db:
+    async with get_db() as db:
 
         async with db.execute("""
             SELECT 1 FROM users
@@ -1099,7 +1225,7 @@ async def add_report(
     reporter_id, target_type, target_id, reason
 ):
 
-    async with aiosqlite.connect(DB_NAME) as db:
+    async with get_db() as db:
 
         cursor = await db.execute("""
             INSERT OR IGNORE INTO reports (
@@ -1126,7 +1252,7 @@ async def add_report(
 
 async def get_reports():
 
-    async with aiosqlite.connect(DB_NAME) as db:
+    async with get_db() as db:
 
         db.row_factory = aiosqlite.Row
 
@@ -1142,7 +1268,7 @@ async def get_reports():
 
 async def get_report(report_id):
 
-    async with aiosqlite.connect(DB_NAME) as db:
+    async with get_db() as db:
 
         db.row_factory = aiosqlite.Row
 
@@ -1159,7 +1285,7 @@ async def resolve_report(report_id, status):
     if status not in ("resolved", "rejected"):
         return False
 
-    async with aiosqlite.connect(DB_NAME) as db:
+    async with get_db() as db:
 
         cursor = await db.execute("""
             UPDATE reports
@@ -1196,7 +1322,7 @@ async def get_target_owner(target_type, target_id):
     if query is None:
         return None
 
-    async with aiosqlite.connect(DB_NAME) as db:
+    async with get_db() as db:
 
         async with db.execute(
             query, (target_id,)
@@ -1229,7 +1355,7 @@ async def get_platform_stats():
 
     stats = {}
 
-    async with aiosqlite.connect(DB_NAME) as db:
+    async with get_db() as db:
 
         for key, query in queries.items():
 
@@ -1243,7 +1369,7 @@ async def get_platform_stats():
 
 async def toggle_availability(user_id):
 
-    async with aiosqlite.connect(DB_NAME) as db:
+    async with get_db() as db:
 
         cursor = await db.execute("""
             UPDATE artists
@@ -1269,7 +1395,7 @@ async def toggle_availability(user_id):
 
 async def accept_rules(user_id, version):
 
-    async with aiosqlite.connect(DB_NAME) as db:
+    async with get_db() as db:
 
         await db.execute("""
             INSERT INTO user_agreements (
@@ -1288,7 +1414,7 @@ async def accept_rules(user_id, version):
 
 async def has_accepted_rules(user_id, version):
 
-    async with aiosqlite.connect(DB_NAME) as db:
+    async with get_db() as db:
 
         async with db.execute("""
             SELECT 1 FROM user_agreements
@@ -1298,3 +1424,360 @@ async def has_accepted_rules(user_id, version):
 
             return await cursor.fetchone() is not None
 
+async def start_deal(order_id, artist_id):
+
+    async with get_db() as db:
+
+        cursor = await db.execute("""
+            UPDATE orders
+            SET status = 'in_progress'
+
+            WHERE id = ?
+            AND status = 'assigned'
+
+            AND EXISTS (
+                SELECT 1 FROM applications
+                WHERE order_id = orders.id
+                AND artist_id = ?
+                AND status = 'accepted'
+                AND artist_id NOT IN (
+                    SELECT user_id FROM banned_users
+                )
+            )
+
+            AND user_id NOT IN (
+                SELECT user_id FROM banned_users
+            )
+
+        """, (order_id, artist_id))
+
+        await db.commit()
+
+        return cursor.rowcount == 1
+
+
+async def cancel_unstarted_deal(order_id, user_id):
+
+    async with get_db() as db:
+
+        cursor = await db.execute("""
+            UPDATE orders
+            SET status = 'cancelled'
+
+            WHERE id = ?
+            AND status = 'assigned'
+
+            AND EXISTS (
+                SELECT 1 FROM applications
+                WHERE order_id = orders.id
+                AND status = 'accepted'
+
+                AND (
+                    orders.user_id = ?
+                    OR artist_id = ?
+                )
+            )
+
+        """, (order_id, user_id, user_id))
+
+        await db.commit()
+
+        return cursor.rowcount == 1
+
+async def get_cancellation(order_id):
+
+    async with get_db() as db:
+
+        db.row_factory = aiosqlite.Row
+
+        async with db.execute("""
+            SELECT *
+            FROM cancellation_requests
+            WHERE order_id = ?
+            AND status = 'pending'
+        """, (order_id,)) as cursor:
+
+            return await cursor.fetchone()
+
+async def request_cancellation(order_id, user_id, reason):
+
+    async with get_db() as db:
+
+        cursor = await db.execute("""
+            INSERT OR IGNORE INTO cancellation_requests (
+                order_id,
+                requester_id,
+                reason
+            )
+
+            SELECT orders.id, ?, ?
+
+            FROM orders
+
+            JOIN applications
+                ON applications.order_id = orders.id
+
+            WHERE orders.id = ?
+            AND orders.status IN ('in_progress', 'submitted')
+            AND applications.status = 'accepted'
+
+            AND (
+                orders.user_id = ?
+                OR applications.artist_id = ?
+            )
+
+            AND ? NOT IN (
+                SELECT user_id FROM banned_users
+            )
+
+        """, (
+            user_id,
+            reason,
+            order_id,
+            user_id,
+            user_id,
+            user_id
+        ))
+
+        await db.commit()
+
+        if cursor.rowcount == 1:
+            return cursor.lastrowid
+
+        return None
+
+async def resolve_cancellation(request_id, user_id, action):
+
+    if action not in ("accepted", "rejected", "withdrawn"):
+        return None
+
+    async with get_db() as db:
+
+        await db.execute("BEGIN IMMEDIATE")
+
+        db.row_factory = aiosqlite.Row
+
+        async with db.execute("""
+            SELECT cancellation_requests.*,
+                   orders.user_id AS customer_id,
+                   applications.artist_id
+
+            FROM cancellation_requests
+
+            JOIN orders
+                ON orders.id = cancellation_requests.order_id
+
+            JOIN applications
+                ON applications.order_id = orders.id
+
+            WHERE cancellation_requests.id = ?
+            AND cancellation_requests.status = 'pending'
+            AND orders.status IN ('in_progress', 'submitted')
+            AND applications.status = 'accepted'
+
+            AND (
+                orders.user_id = ?
+                OR applications.artist_id = ?
+            )
+
+        """, (request_id, user_id, user_id)) as cursor:
+
+            request = await cursor.fetchone()
+
+        if not request:
+
+            await db.rollback()
+            return None
+
+        is_requester = request["requester_id"] == user_id
+
+        if action == "withdrawn" and not is_requester:
+
+            await db.rollback()
+            return None
+
+        if action != "withdrawn" and is_requester:
+
+            await db.rollback()
+            return None
+
+        await db.execute("""
+            UPDATE cancellation_requests
+            SET status = ?,
+                resolved_at = CURRENT_TIMESTAMP
+            WHERE id = ?
+        """, (action, request_id))
+
+        if action == "accepted":
+
+            await db.execute("""
+                UPDATE orders
+                SET status = 'cancelled'
+                WHERE id = ?
+            """, (request["order_id"],))
+
+        await db.commit()
+
+        return dict(request)
+
+async def get_due_reminders():
+
+    async with get_db() as db:
+
+        db.row_factory = aiosqlite.Row
+
+        async with db.execute("""
+            SELECT cancellation_requests.*,
+                   orders.user_id AS customer_id,
+                   applications.artist_id
+
+            FROM cancellation_requests
+
+            JOIN orders
+                ON orders.id = cancellation_requests.order_id
+
+            JOIN applications
+                ON applications.order_id = orders.id
+
+            WHERE cancellation_requests.status = 'pending'
+            AND cancellation_requests.reminder_sent = 0
+
+            AND orders.status IN (
+                'in_progress', 'submitted'
+            )
+
+            AND applications.status = 'accepted'
+
+            AND cancellation_requests.created_at
+                <= datetime('now', '-24 hours')
+
+            AND cancellation_requests.created_at
+                > datetime('now', '-48 hours')
+
+        """) as cursor:
+
+            return await cursor.fetchall()
+
+async def mark_cancellation_reminder(
+    request_id, delivered
+):
+
+    async with get_db() as db:
+
+        await db.execute("""
+            UPDATE cancellation_requests
+
+            SET reminder_sent = ?,
+                reminder_at = CASE
+                    WHEN ? = 1 THEN CURRENT_TIMESTAMP
+                    ELSE NULL
+                END
+
+            WHERE id = ?
+            AND status = 'pending'
+            AND reminder_sent = 0
+
+        """, (
+            1 if delivered else -1,
+            1 if delivered else -1,
+            request_id
+        ))
+
+        await db.commit()
+
+async def process_expired_cancellations():
+
+    async with get_db() as db:
+
+        await db.execute("BEGIN IMMEDIATE")
+
+        db.row_factory = aiosqlite.Row
+
+        async with db.execute("""
+            SELECT cancellation_requests.*,
+                   orders.status AS order_status,
+                   orders.ever_submitted,
+                   orders.user_id AS customer_id,
+                   applications.artist_id
+
+            FROM cancellation_requests
+
+            JOIN orders
+                ON orders.id = cancellation_requests.order_id
+
+            JOIN applications
+                ON applications.order_id = orders.id
+
+            WHERE cancellation_requests.status = 'pending'
+
+            AND applications.status = 'accepted'
+
+            AND orders.status IN (
+                'in_progress', 'submitted'
+            )
+
+            AND cancellation_requests.created_at
+                <= datetime('now', '-48 hours')
+
+            AND (
+                cancellation_requests.reminder_at IS NULL
+
+                OR cancellation_requests.reminder_at
+                    <= datetime('now', '-24 hours')
+            )
+
+        """) as cursor:
+
+            requests = await cursor.fetchall()
+
+        results = []
+
+        for request in requests:
+
+            cursor = await db.execute("""
+                UPDATE orders
+
+                SET status = 'cancelled'
+
+                WHERE id = ?
+                AND status = 'in_progress'
+                AND ever_submitted = 0
+
+                AND ? = 1
+                AND ? IS NOT NULL
+
+                AND user_id NOT IN (
+                    SELECT user_id FROM banned_users
+                )
+
+                AND ? NOT IN (
+                    SELECT user_id FROM banned_users
+                )
+
+            """, (
+                request["order_id"],
+                request["reminder_sent"],
+                request["reminder_at"],
+                request["artist_id"]
+            ))
+
+            cancelled = cursor.rowcount == 1
+
+            await db.execute("""
+                UPDATE cancellation_requests
+
+                SET status = 'expired',
+                    resolved_at = CURRENT_TIMESTAMP
+
+                WHERE id = ?
+
+            """, (request["id"],))
+
+            result = dict(request)
+            result["auto_cancelled"] = cancelled
+
+            results.append(result)
+
+        await db.commit()
+
+        return results

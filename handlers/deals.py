@@ -11,19 +11,29 @@ from database.db import (
     return_deal
 )
 
+from database.db import (
+    start_deal,
+    cancel_unstarted_deal
+)
+
+from aiogram.types import (
+    InlineKeyboardMarkup,
+    InlineKeyboardButton
+)
+
 from keyboards.deals import deal_menu
 from handlers.applications import send_notification
 
 
 router = Router()
 
-
 DEAL_STATUSES = {
-    "in_progress": "🟡 В работе",
+    "assigned": "🤝 Исполнитель выбран",
+    "in_progress": "🟡 Работа начата",
     "submitted": "🔵 Ожидает подтверждения",
-    "completed": "✅ Выполнен"
+    "completed": "✅ Выполнен",
+    "cancelled": "❌ Сделка отменена"
 }
-
 
 def deal_text(deal):
 
@@ -227,4 +237,175 @@ async def return_work(
         + deal_text(deal),
 
         deal_menu(deal, deal["artist_id"])
+    )
+
+@router.callback_query(
+    F.data.startswith("start_deal:")
+)
+async def begin_work(
+    callback: CallbackQuery,
+    bot: Bot
+):
+
+    order_id = int(callback.data.split(":")[1])
+
+    success = await start_deal(
+        order_id,
+        callback.from_user.id
+    )
+
+    if not success:
+
+        await callback.answer(
+            "Невозможно начать работу.",
+            show_alert=True
+        )
+        return
+
+    deal = await get_deal(order_id)
+
+    await callback.answer(
+        "Работа начата!"
+    )
+
+    await callback.message.edit_text(
+        deal_text(deal),
+
+        reply_markup=deal_menu(
+            deal,
+            callback.from_user.id
+        )
+    )
+
+    await send_notification(
+        bot,
+        deal["user_id"],
+
+        "🎨 Художник приступил к выполнению "
+        "вашего заказа!\n\n"
+        + deal_text(deal),
+
+        deal_menu(
+            deal,
+            deal["user_id"]
+        )
+    )
+
+@router.callback_query(
+    F.data.startswith("cancel_unstarted:")
+)
+async def ask_cancel_unstarted(
+    callback: CallbackQuery
+):
+
+    order_id = int(callback.data.split(":")[1])
+
+    deal = await get_deal(order_id)
+
+    if (
+        not deal
+        or deal["status"] != "assigned"
+        or callback.from_user.id not in (
+            deal["user_id"],
+            deal["artist_id"]
+        )
+    ):
+
+        await callback.answer(
+            "Отмена недоступна.",
+            show_alert=True
+        )
+        return
+
+    keyboard = InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(
+                    text="✅ Да, отменить сделку",
+                    callback_data=f"confirm_unstarted:{order_id}"
+                )
+            ],
+            [
+                InlineKeyboardButton(
+                    text="⬅️ Назад",
+                    callback_data="abort_unstarted"
+                )
+            ]
+        ]
+    )
+
+    await callback.answer()
+
+    await callback.message.answer(
+        f"⚠️ Отмена сделки #{order_id}\n\n"
+        "Работа ещё не начата, поэтому "
+        "согласие второго участника не требуется.\n\n"
+        "Отмена не означает автоматический "
+        "возврат денег.\n\n"
+        "Вы уверены?",
+        reply_markup=keyboard
+    )
+
+@router.callback_query(
+    F.data.startswith("confirm_unstarted:")
+)
+async def confirm_cancel_unstarted(
+    callback: CallbackQuery,
+    bot: Bot
+):
+
+    order_id = int(callback.data.split(":")[1])
+
+    user_id = callback.from_user.id
+
+    success = await cancel_unstarted_deal(
+        order_id,
+        user_id
+    )
+
+    if not success:
+
+        await callback.answer(
+            "Сделка уже начата или недоступна.",
+            show_alert=True
+        )
+        return
+
+    deal = await get_deal(order_id)
+
+    other_user = (
+        deal["artist_id"]
+        if user_id == deal["user_id"]
+        else deal["user_id"]
+    )
+
+    await callback.answer(
+        "Сделка отменена."
+    )
+
+    await callback.message.edit_text(
+        "✅ Сделка успешно отменена.\n\n"
+        + deal_text(deal)
+    )
+
+    await send_notification(
+        bot,
+        other_user,
+
+        f"❌ Сделка #{order_id} отменена "
+        "вторым участником до начала работы.\n\n"
+        f"📢 Заказ: {deal['title']}"
+    )
+
+@router.callback_query(
+    F.data == "abort_unstarted"
+)
+async def abort_unstarted(
+    callback: CallbackQuery
+):
+
+    await callback.answer()
+
+    await callback.message.edit_text(
+        "✅ Сделка не отменена."
     )

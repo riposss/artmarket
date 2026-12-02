@@ -337,7 +337,6 @@ async def invalid_search_input(message: Message):
 @router.callback_query(F.data.startswith("filter_style:"))
 async def select_style(
     callback: CallbackQuery,
-    state: FSMContext
 ):
 
     style_key = callback.data.split(":")[1]
@@ -352,7 +351,6 @@ async def select_style(
         return
 
     await callback.answer()
-    await state.clear()
 
     artists = await search_artists(style=style)
 
@@ -368,11 +366,9 @@ async def select_style(
 
 @router.callback_query(F.data == "filter_style_cancel")
 async def cancel_style_search(
-    callback: CallbackQuery,
-    state: FSMContext
+    callback: CallbackQuery
 ):
 
-    await state.clear()
     await callback.answer()
 
     await callback.message.edit_text(

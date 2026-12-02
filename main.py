@@ -1,13 +1,18 @@
 import asyncio
 import logging
 
+from contextlib import suppress
+from services.cancellations import cancellation_worker
+from handlers import navigation
+from middlewares.navigation import NavigationMiddleware
 from utils.logger import setup_logging
 from aiogram import Bot, Dispatcher
-
+from middlewares.private import PrivateChatMiddleware
 from aiogram.fsm.storage.memory import (
     MemoryStorage,
     SimpleEventIsolation
 )
+from handlers import cancellations
 
 from config import BOT_TOKEN
 
@@ -47,6 +52,14 @@ async def main():
 
     await init_db()
 
+    dp.message.outer_middleware(
+        PrivateChatMiddleware()
+    )
+
+    dp.callback_query.outer_middleware(
+        PrivateChatMiddleware()
+    )
+
     # Защита от спама
     antispam = AntiSpamMiddleware(
         limit=8,
@@ -74,7 +87,13 @@ async def main():
         RulesMiddleware()
     )
 
+    dp.message.outer_middleware(
+        NavigationMiddleware()
+    )
+
     # Подключение обработчиков
+    dp.include_router(navigation.router)
+
     dp.include_router(rules.router)
     dp.include_router(admin.router)
     dp.include_router(start.router)
@@ -88,10 +107,32 @@ async def main():
     dp.include_router(reviews.router)
     dp.include_router(gallery.router)
     dp.include_router(reports.router)
+    dp.include_router(cancellations.router)
 
+    dp.include_router(navigation.fallback_router)
+    
     logging.info("ArtMarket успешно запущен!")
 
-    await dp.start_polling(bot)
+    cancellation_task = asyncio.create_task(
+        cancellation_worker(bot)
+    )
+
+    try:
+
+        await dp.start_polling(
+            bot,
+            close_bot_session=False
+        )
+
+    finally:
+
+        cancellation_task.cancel()
+
+        with suppress(asyncio.CancelledError):
+
+            await cancellation_task
+
+        await bot.session.close()
 
 
 if __name__ == "__main__":

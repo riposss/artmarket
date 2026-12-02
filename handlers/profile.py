@@ -219,10 +219,20 @@ async def cancel_profile(
     state: FSMContext
 ):
 
+    current_state = await state.get_state()
+
+    if current_state not in ArtistProfile.__all_states_names__:
+
+        await callback.answer(
+            "Эта анкета уже неактивна.",
+            show_alert=True
+        )
+        return
+
     await state.clear()
     await callback.answer()
 
-    await callback.message.answer(
+    await callback.message.edit_text(
         "❌ Заполнение анкеты отменено."
     )
 

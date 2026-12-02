@@ -323,12 +323,14 @@ def order_text(order):
 
     statuses = {
         "open": "🟢 Заказ открыт",
-        "in_progress": "🟡 В работе",
+        "assigned": "🤝 Исполнитель выбран",
+        "in_progress": "🟡 Работа начата",
         "submitted": "🔵 Ожидает подтверждения",
         "completed": "✅ Выполнен",
-        "closed": "🔴 Заказ закрыт"
+        "closed": "🔴 Заказ закрыт",
+        "cancelled": "❌ Сделка отменена"
     }
-
+    
     status = statuses.get(
         order["status"],
         "Неизвестный статус"
