@@ -1,0 +1,1300 @@
+import aiosqlite
+
+import aiosqlite
+
+from pathlib import Path
+
+
+BASE_DIR = Path(__file__).resolve().parent.parent
+
+DB_NAME = BASE_DIR / "artmarket.db"
+
+
+async def init_db():
+    async with aiosqlite.connect(DB_NAME) as db:
+
+        await db.execute("""
+            CREATE TABLE IF NOT EXISTS portfolio (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER NOT NULL,
+                file_id TEXT NOT NULL,
+                description TEXT,
+                created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+                FOREIGN KEY (user_id) REFERENCES artists(user_id)
+            )
+        """)
+
+        await db.execute("""
+            CREATE TABLE IF NOT EXISTS artists (
+                user_id INTEGER PRIMARY KEY,
+                nickname TEXT NOT NULL,
+                style TEXT NOT NULL,
+                description TEXT NOT NULL,
+                price INTEGER NOT NULL,
+                deadline TEXT NOT NULL,
+                available INTEGER DEFAULT 1,
+                created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+                FOREIGN KEY (user_id) REFERENCES users(id)
+            )
+        """)
+
+        await db.execute("""
+            CREATE TABLE IF NOT EXISTS favorites (
+                user_id INTEGER NOT NULL,
+                artist_id INTEGER NOT NULL,
+                created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+
+                PRIMARY KEY (user_id, artist_id),
+
+                FOREIGN KEY (user_id) REFERENCES users(id),
+                FOREIGN KEY (artist_id) REFERENCES artists(user_id)
+            )
+        """)
+
+        await db.execute("""
+            CREATE TABLE IF NOT EXISTS orders (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER NOT NULL,
+                title TEXT NOT NULL,
+                description TEXT NOT NULL,
+                style TEXT NOT NULL,
+                budget INTEGER NOT NULL,
+                deadline TEXT NOT NULL,
+                reference_id TEXT,
+                status TEXT DEFAULT 'open',
+                created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+
+                FOREIGN KEY (user_id) REFERENCES users(id)
+            )
+        """)
+
+        await db.execute("""
+            CREATE TABLE IF NOT EXISTS applications (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                order_id INTEGER NOT NULL,
+                artist_id INTEGER NOT NULL,
+                price INTEGER NOT NULL,
+                deadline TEXT NOT NULL,
+                message TEXT NOT NULL,
+                status TEXT DEFAULT 'pending',
+                created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+
+                UNIQUE (order_id, artist_id),
+
+                FOREIGN KEY (order_id) REFERENCES orders(id),
+                FOREIGN KEY (artist_id) REFERENCES artists(user_id)
+            )
+        """)
+
+        await db.execute("""
+            CREATE TABLE IF NOT EXISTS reviews (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                order_id INTEGER NOT NULL UNIQUE,
+                customer_id INTEGER NOT NULL,
+                artist_id INTEGER NOT NULL,
+                rating INTEGER NOT NULL CHECK(rating BETWEEN 1 AND 5),
+                comment TEXT NOT NULL,
+                created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+
+                FOREIGN KEY (order_id) REFERENCES orders(id),
+                FOREIGN KEY (customer_id) REFERENCES users(id),
+                FOREIGN KEY (artist_id) REFERENCES artists(user_id)
+            )
+        """)
+
+        await db.execute("""
+            CREATE TABLE IF NOT EXISTS likes (
+                user_id INTEGER NOT NULL,
+                artwork_id INTEGER NOT NULL,
+                created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+
+                PRIMARY KEY (user_id, artwork_id),
+
+                FOREIGN KEY (user_id) REFERENCES users(id),
+                FOREIGN KEY (artwork_id) REFERENCES portfolio(id)
+            )
+        """)
+
+        await db.execute("""
+            CREATE TABLE IF NOT EXISTS banned_users (
+                user_id INTEGER PRIMARY KEY,
+                reason TEXT NOT NULL,
+                created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+            )
+        """)
+
+        await db.execute("""
+            CREATE TABLE IF NOT EXISTS reports (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                reporter_id INTEGER NOT NULL,
+                target_type TEXT NOT NULL,
+                target_id INTEGER NOT NULL,
+                reason TEXT NOT NULL,
+                status TEXT DEFAULT 'pending',
+                created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+
+                UNIQUE (reporter_id, target_type, target_id)
+            )
+        """)
+
+        await db.execute("""
+            CREATE TABLE IF NOT EXISTS user_agreements (
+                user_id INTEGER PRIMARY KEY,
+                version INTEGER NOT NULL,
+                accepted_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+
+                FOREIGN KEY (user_id) REFERENCES users(id)
+            )
+        """)
+
+        await db.commit()
+
+
+async def add_user(user_id, username, full_name):
+    async with aiosqlite.connect(DB_NAME) as db:
+
+        await db.execute("""
+            INSERT INTO users (id, username, full_name)
+            VALUES (?, ?, ?)
+            ON CONFLICT(id) DO UPDATE SET
+                username = excluded.username,
+                full_name = excluded.full_name
+        """, (user_id, username, full_name))
+
+        await db.commit()
+
+
+async def add_artist(user_id, nickname, style,
+                     description, price, deadline):
+
+    async with aiosqlite.connect(DB_NAME) as db:
+
+        await db.execute("""
+            INSERT INTO artists (
+                user_id, nickname, style,
+                description, price, deadline
+            )
+            VALUES (?, ?, ?, ?, ?, ?)
+
+            ON CONFLICT(user_id) DO UPDATE SET
+                nickname = excluded.nickname,
+                style = excluded.style,
+                description = excluded.description,
+                price = excluded.price,
+                deadline = excluded.deadline
+
+        """, (user_id, nickname, style,
+              description, price, deadline))
+
+        await db.commit()
+
+
+async def get_artist(user_id):
+    async with aiosqlite.connect(DB_NAME) as db:
+
+        db.row_factory = aiosqlite.Row
+
+        async with db.execute(
+            "SELECT * FROM artists WHERE user_id = ?",
+            (user_id,)
+        ) as cursor:
+
+            return await cursor.fetchone()
+
+async def add_artwork(user_id, file_id, description):
+
+    async with aiosqlite.connect(DB_NAME) as db:
+
+        cursor = await db.execute("""
+            INSERT INTO portfolio (user_id, file_id, description)
+            SELECT ?, ?, ?
+            WHERE EXISTS (
+                SELECT 1 FROM artists WHERE user_id = ?
+            )
+            AND (
+                SELECT COUNT(*) FROM portfolio
+                WHERE user_id = ?
+            ) < 10
+        """, (user_id, file_id, description, user_id, user_id))
+
+        await db.commit()
+
+        return cursor.rowcount == 1
+
+
+async def get_portfolio(user_id):
+
+    async with aiosqlite.connect(DB_NAME) as db:
+
+        db.row_factory = aiosqlite.Row
+
+        async with db.execute("""
+            SELECT * FROM portfolio
+            WHERE user_id = ?
+            ORDER BY id DESC
+        """, (user_id,)) as cursor:
+
+            return await cursor.fetchall()
+
+
+async def delete_artwork(artwork_id, user_id):
+
+    async with aiosqlite.connect(DB_NAME) as db:
+
+        await db.execute("BEGIN IMMEDIATE")
+
+        async with db.execute("""
+            SELECT id FROM portfolio
+            WHERE id = ? AND user_id = ?
+        """, (artwork_id, user_id)) as cursor:
+
+            artwork = await cursor.fetchone()
+
+        if not artwork:
+            await db.rollback()
+            return False
+
+        await db.execute("""
+            DELETE FROM likes
+            WHERE artwork_id = ?
+        """, (artwork_id,))
+
+        await db.execute("""
+            DELETE FROM portfolio
+            WHERE id = ? AND user_id = ?
+        """, (artwork_id, user_id))
+
+        await db.commit()
+
+        return True
+    
+async def get_artists():
+
+    async with aiosqlite.connect(DB_NAME) as db:
+
+        db.row_factory = aiosqlite.Row
+
+        async with db.execute("""
+            SELECT artists.*, users.username
+            FROM artists
+            JOIN users ON artists.user_id = users.id
+            WHERE artists.available = 1
+            AND artists.user_id NOT IN (
+                SELECT user_id FROM banned_users
+            )
+            ORDER BY artists.created_at DESC, artists.user_id DESC
+        """) as cursor:
+
+            return await cursor.fetchall()
+
+
+async def count_artists():
+
+    async with aiosqlite.connect(DB_NAME) as db:
+
+        async with db.execute("""
+            SELECT COUNT(*) FROM artists
+        """) as cursor:
+
+            result = await cursor.fetchone()
+
+            return result[0]
+
+async def add_favorite(user_id, artist_id):
+
+    async with aiosqlite.connect(DB_NAME) as db:
+
+        cursor = await db.execute("""
+            INSERT OR IGNORE INTO favorites (
+                user_id, artist_id
+            )
+            SELECT ?, ?
+            WHERE EXISTS (
+                SELECT 1 FROM users WHERE id = ?
+            )
+            AND EXISTS (
+                SELECT 1 FROM artists WHERE user_id = ?
+            )
+        """, (user_id, artist_id, user_id, artist_id))
+
+        await db.commit()
+
+        return cursor.rowcount == 1
+
+
+async def remove_favorite(user_id, artist_id):
+
+    async with aiosqlite.connect(DB_NAME) as db:
+
+        await db.execute("""
+            DELETE FROM favorites
+            WHERE user_id = ? AND artist_id = ?
+        """, (user_id, artist_id))
+
+        await db.commit()
+
+
+async def get_favorites(user_id):
+
+    async with aiosqlite.connect(DB_NAME) as db:
+
+        db.row_factory = aiosqlite.Row
+
+        async with db.execute("""
+            SELECT artists.*, users.username
+            FROM favorites
+            JOIN artists
+                ON favorites.artist_id = artists.user_id
+            JOIN users
+                ON artists.user_id = users.id
+            WHERE favorites.user_id = ?
+            AND artists.user_id NOT IN (
+                SELECT user_id FROM banned_users
+            )
+            ORDER BY favorites.created_at DESC
+        """, (user_id,)) as cursor:
+
+            return await cursor.fetchall()
+
+async def search_artists(
+    nickname=None,
+    style=None,
+    max_price=None
+):
+
+    artists = await get_artists()
+
+    results = []
+
+    for artist in artists:
+
+        if nickname:
+            if nickname.casefold() not in artist["nickname"].casefold():
+                continue
+
+        if style:
+
+            artist_styles = [
+                item.strip().casefold()
+                for item in artist["style"].split(",")
+            ]
+
+            if style.casefold() not in artist_styles:
+                continue
+
+        if max_price is not None:
+            if artist["price"] > max_price:
+                continue
+
+        results.append(artist)
+
+    return results
+
+async def add_order(
+    user_id, title, description,
+    style, budget, deadline, reference_id
+):
+
+    async with aiosqlite.connect(DB_NAME) as db:
+
+        await db.execute("BEGIN IMMEDIATE")
+
+        async with db.execute("""
+            SELECT COUNT(*) FROM orders
+            WHERE user_id = ?
+            AND status = 'open'
+        """, (user_id,)) as cursor:
+
+            count = (await cursor.fetchone())[0]
+
+        if count >= 5:
+
+            await db.rollback()
+            return None
+
+        cursor = await db.execute("""
+            INSERT INTO orders (
+                user_id, title, description,
+                style, budget, deadline, reference_id
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+        """, (
+            user_id, title, description,
+            style, budget, deadline, reference_id
+        ))
+
+        await db.commit()
+
+        return cursor.lastrowid
+
+async def get_orders():
+
+    async with aiosqlite.connect(DB_NAME) as db:
+
+        db.row_factory = aiosqlite.Row
+
+        async with db.execute("""
+            SELECT orders.*, users.username
+            FROM orders
+            JOIN users ON orders.user_id = users.id
+            WHERE orders.status = 'open'
+            AND orders.user_id NOT IN (
+                SELECT user_id FROM banned_users
+            )
+            ORDER BY orders.id DESC
+        """) as cursor:
+
+            return await cursor.fetchall()
+
+
+async def get_order(order_id):
+
+    async with aiosqlite.connect(DB_NAME) as db:
+
+        db.row_factory = aiosqlite.Row
+
+        async with db.execute("""
+            SELECT orders.*, users.username
+            FROM orders
+            JOIN users ON orders.user_id = users.id
+            WHERE orders.id = ?
+        """, (order_id,)) as cursor:
+
+            return await cursor.fetchone()
+
+
+async def get_my_orders(user_id):
+
+    async with aiosqlite.connect(DB_NAME) as db:
+
+        db.row_factory = aiosqlite.Row
+
+        async with db.execute("""
+            SELECT * FROM orders
+            WHERE user_id = ?
+            ORDER BY id DESC
+        """, (user_id,)) as cursor:
+
+            return await cursor.fetchall()
+
+
+async def close_order(order_id, user_id):
+
+    async with aiosqlite.connect(DB_NAME) as db:
+
+        cursor = await db.execute("""
+            UPDATE orders
+            SET status = 'closed'
+            WHERE id = ?
+            AND user_id = ?
+            AND status = 'open'
+        """, (order_id, user_id))
+
+        closed = cursor.rowcount == 1
+
+        if closed:
+
+            await db.execute("""
+                UPDATE applications
+                SET status = 'rejected'
+                WHERE order_id = ?
+                AND status = 'pending'
+            """, (order_id,))
+
+        await db.commit()
+
+        return closed
+
+async def add_application(
+    order_id, artist_id, price,
+    deadline, message
+):
+
+    async with aiosqlite.connect(DB_NAME) as db:
+
+        cursor = await db.execute("""
+            INSERT OR IGNORE INTO applications (
+                order_id, artist_id, price,
+                deadline, message
+            )
+            SELECT ?, ?, ?, ?, ?
+            WHERE EXISTS (
+                SELECT 1 FROM orders
+                WHERE id = ?
+                AND status = 'open'
+                AND user_id != ?
+            )
+            AND EXISTS (
+                SELECT 1 FROM artists
+                WHERE user_id = ?
+            )
+        """, (
+            order_id, artist_id, price,
+            deadline, message,
+            order_id, artist_id, artist_id
+        ))
+
+        await db.commit()
+
+        if cursor.rowcount == 1:
+            return cursor.lastrowid
+
+        return None
+
+
+async def get_application(application_id):
+
+    async with aiosqlite.connect(DB_NAME) as db:
+
+        db.row_factory = aiosqlite.Row
+
+        async with db.execute("""
+            SELECT applications.*,
+                   artists.nickname,
+                   artists.style,
+                   orders.user_id AS customer_id,
+                   orders.title AS order_title
+            FROM applications
+            JOIN artists
+                ON applications.artist_id = artists.user_id
+            JOIN orders
+                ON applications.order_id = orders.id
+            WHERE applications.id = ?
+        """, (application_id,)) as cursor:
+
+            return await cursor.fetchone()
+
+
+async def get_order_applications(order_id, customer_id):
+
+    async with aiosqlite.connect(DB_NAME) as db:
+
+        db.row_factory = aiosqlite.Row
+
+        async with db.execute("""
+            SELECT applications.*,
+                   artists.nickname,
+                   artists.style,
+                   orders.user_id AS customer_id,
+                   orders.title AS order_title
+            FROM applications
+            JOIN artists
+                ON applications.artist_id = artists.user_id
+            JOIN orders
+                ON applications.order_id = orders.id
+            WHERE applications.order_id = ?
+            AND orders.user_id = ?
+            ORDER BY applications.id DESC
+        """, (order_id, customer_id)) as cursor:
+
+            return await cursor.fetchall()
+
+
+async def get_my_applications(artist_id):
+
+    async with aiosqlite.connect(DB_NAME) as db:
+
+        db.row_factory = aiosqlite.Row
+
+        async with db.execute("""
+            SELECT applications.*, orders.title
+            FROM applications
+            JOIN orders
+                ON applications.order_id = orders.id
+            WHERE artist_id = ?
+            ORDER BY applications.id DESC
+        """, (artist_id,)) as cursor:
+
+            return await cursor.fetchall()
+
+async def accept_application(application_id, customer_id):
+
+    async with aiosqlite.connect(DB_NAME) as db:
+
+        await db.execute("BEGIN IMMEDIATE")
+
+        async with db.execute("""
+            SELECT applications.order_id
+            FROM applications
+            JOIN orders
+                ON applications.order_id = orders.id
+            WHERE applications.id = ?
+            AND applications.status = 'pending'
+            AND orders.user_id = ?
+            AND orders.status = 'open'
+        """, (application_id, customer_id)) as cursor:
+
+            application = await cursor.fetchone()
+
+        if not application:
+            await db.rollback()
+            return False
+
+        order_id = application[0]
+
+        await db.execute("""
+            UPDATE applications
+            SET status = 'accepted'
+            WHERE id = ?
+        """, (application_id,))
+
+        await db.execute("""
+            UPDATE applications
+            SET status = 'rejected'
+            WHERE order_id = ?
+            AND id != ?
+            AND status = 'pending'
+        """, (order_id, application_id))
+
+        await db.execute("""
+            UPDATE orders
+            SET status = 'in_progress'
+            WHERE id = ?
+        """, (order_id,))
+
+        await db.commit()
+
+        return True
+
+
+async def reject_application(application_id, customer_id):
+
+    async with aiosqlite.connect(DB_NAME) as db:
+
+        cursor = await db.execute("""
+            UPDATE applications
+            SET status = 'rejected'
+            WHERE id = ?
+            AND status = 'pending'
+            AND order_id IN (
+                SELECT id FROM orders
+                WHERE user_id = ?
+                AND status = 'open'
+            )
+        """, (application_id, customer_id))
+
+        await db.commit()
+
+        return cursor.rowcount == 1
+
+
+async def get_deals(user_id):
+
+    async with aiosqlite.connect(DB_NAME) as db:
+
+        db.row_factory = aiosqlite.Row
+
+        async with db.execute("""
+            SELECT orders.*,
+                   applications.artist_id,
+                   applications.price AS agreed_price,
+                   applications.deadline AS agreed_deadline,
+                   artists.nickname,
+                   customer.username AS customer_username,
+                   artist.username AS artist_username
+
+            FROM orders
+
+            JOIN applications
+                ON orders.id = applications.order_id
+
+            JOIN artists
+                ON applications.artist_id = artists.user_id
+
+            JOIN users AS customer
+                ON orders.user_id = customer.id
+
+            JOIN users AS artist
+                ON applications.artist_id = artist.id
+
+            WHERE applications.status = 'accepted'
+
+            AND (
+                orders.user_id = ?
+                OR applications.artist_id = ?
+            )
+
+            ORDER BY orders.id DESC
+
+        """, (user_id, user_id)) as cursor:
+
+            return await cursor.fetchall()
+
+
+async def get_deal(order_id):
+
+    async with aiosqlite.connect(DB_NAME) as db:
+
+        db.row_factory = aiosqlite.Row
+
+        async with db.execute("""
+            SELECT orders.*,
+                   applications.artist_id,
+                   applications.price AS agreed_price,
+                   applications.deadline AS agreed_deadline,
+                   artists.nickname
+
+            FROM orders
+
+            JOIN applications
+                ON orders.id = applications.order_id
+
+            JOIN artists
+                ON applications.artist_id = artists.user_id
+
+            WHERE orders.id = ?
+            AND applications.status = 'accepted'
+
+        """, (order_id,)) as cursor:
+
+            return await cursor.fetchone()
+
+
+async def submit_deal(order_id, artist_id):
+
+    async with aiosqlite.connect(DB_NAME) as db:
+
+        cursor = await db.execute("""
+            UPDATE orders
+            SET status = 'submitted'
+
+            WHERE id = ?
+            AND status = 'in_progress'
+
+            AND EXISTS (
+                SELECT 1 FROM applications
+                WHERE order_id = orders.id
+                AND artist_id = ?
+                AND status = 'accepted'
+            )
+
+        """, (order_id, artist_id))
+
+        await db.commit()
+
+        return cursor.rowcount == 1
+
+
+async def complete_deal(order_id, customer_id):
+
+    async with aiosqlite.connect(DB_NAME) as db:
+
+        cursor = await db.execute("""
+            UPDATE orders
+            SET status = 'completed'
+
+            WHERE id = ?
+            AND user_id = ?
+            AND status = 'submitted'
+
+        """, (order_id, customer_id))
+
+        await db.commit()
+
+        return cursor.rowcount == 1
+
+
+async def return_deal(order_id, customer_id):
+
+    async with aiosqlite.connect(DB_NAME) as db:
+
+        cursor = await db.execute("""
+            UPDATE orders
+            SET status = 'in_progress'
+
+            WHERE id = ?
+            AND user_id = ?
+            AND status = 'submitted'
+
+        """, (order_id, customer_id))
+
+        await db.commit()
+
+        return cursor.rowcount == 1
+
+async def add_review(
+    order_id, customer_id, rating, comment
+):
+
+    async with aiosqlite.connect(DB_NAME) as db:
+
+        cursor = await db.execute("""
+            INSERT OR IGNORE INTO reviews (
+                order_id,
+                customer_id,
+                artist_id,
+                rating,
+                comment
+            )
+
+            SELECT orders.id,
+                   orders.user_id,
+                   applications.artist_id,
+                   ?,
+                   ?
+
+            FROM orders
+
+            JOIN applications
+                ON orders.id = applications.order_id
+
+            WHERE orders.id = ?
+            AND orders.user_id = ?
+            AND orders.status = 'completed'
+            AND applications.status = 'accepted'
+
+        """, (
+            rating, comment,
+            order_id, customer_id
+        ))
+
+        await db.commit()
+
+        return cursor.rowcount == 1
+
+
+async def get_review(order_id):
+
+    async with aiosqlite.connect(DB_NAME) as db:
+
+        db.row_factory = aiosqlite.Row
+
+        async with db.execute("""
+            SELECT * FROM reviews
+            WHERE order_id = ?
+        """, (order_id,)) as cursor:
+
+            return await cursor.fetchone()
+
+
+async def get_artist_reviews(artist_id):
+
+    async with aiosqlite.connect(DB_NAME) as db:
+
+        db.row_factory = aiosqlite.Row
+
+        async with db.execute("""
+            SELECT reviews.*, orders.title
+
+            FROM reviews
+
+            JOIN orders
+                ON reviews.order_id = orders.id
+
+            WHERE reviews.artist_id = ?
+
+            AND reviews.artist_id NOT IN (
+                SELECT user_id FROM banned_users
+            )
+            ORDER BY reviews.id DESC
+            LIMIT 10
+
+        """, (artist_id,)) as cursor:
+
+            return await cursor.fetchall()
+
+
+async def get_artist_stats(artist_id):
+
+    async with aiosqlite.connect(DB_NAME) as db:
+
+        async with db.execute("""
+            SELECT AVG(rating), COUNT(*)
+            FROM reviews
+            WHERE artist_id = ?
+        """, (artist_id,)) as cursor:
+
+            rating, reviews_count = await cursor.fetchone()
+
+        async with db.execute("""
+            SELECT COUNT(*)
+
+            FROM orders
+
+            JOIN applications
+                ON orders.id = applications.order_id
+
+            WHERE applications.artist_id = ?
+            AND applications.status = 'accepted'
+            AND orders.status = 'completed'
+
+        """, (artist_id,)) as cursor:
+
+            completed = (await cursor.fetchone())[0]
+
+        return {
+            "rating": round(rating, 1) if rating is not None else None,
+            "reviews_count": reviews_count,
+            "completed": completed
+        }
+
+async def get_gallery(sort="new", style=None):
+
+    async with aiosqlite.connect(DB_NAME) as db:
+
+        db.row_factory = aiosqlite.Row
+
+        async with db.execute("""
+            SELECT portfolio.*,
+                   artists.nickname,
+                   artists.style,
+                   COUNT(likes.user_id) AS likes_count
+
+            FROM portfolio
+
+            JOIN artists
+                ON portfolio.user_id = artists.user_id
+
+            LEFT JOIN likes
+                ON portfolio.id = likes.artwork_id
+            WHERE portfolio.user_id NOT IN (
+                SELECT user_id FROM banned_users
+            )
+                            
+            GROUP BY portfolio.id
+
+            ORDER BY portfolio.id DESC
+
+        """) as cursor:
+
+            works = list(await cursor.fetchall())
+
+    if style:
+
+        works = [
+            work for work in works
+            if style.casefold() in [
+                item.strip().casefold()
+                for item in work["style"].split(",")
+            ]
+        ]
+
+    if sort == "popular":
+
+        works.sort(
+            key=lambda work: (
+                work["likes_count"],
+                work["id"]
+            ),
+            reverse=True
+        )
+
+    return works
+
+
+async def has_like(user_id, artwork_id):
+
+    async with aiosqlite.connect(DB_NAME) as db:
+
+        async with db.execute("""
+            SELECT 1 FROM likes
+            WHERE user_id = ?
+            AND artwork_id = ?
+        """, (user_id, artwork_id)) as cursor:
+
+            return await cursor.fetchone() is not None
+
+
+async def toggle_like(user_id, artwork_id):
+
+    async with aiosqlite.connect(DB_NAME) as db:
+
+        await db.execute("BEGIN IMMEDIATE")
+
+        async with db.execute("""
+            SELECT user_id FROM portfolio
+            WHERE id = ?
+        """, (artwork_id,)) as cursor:
+
+            artwork = await cursor.fetchone()
+
+        if artwork is None:
+            await db.rollback()
+            return None
+
+        if artwork[0] == user_id:
+            await db.rollback()
+            return None
+
+        cursor = await db.execute("""
+            DELETE FROM likes
+            WHERE user_id = ?
+            AND artwork_id = ?
+        """, (user_id, artwork_id))
+
+        if cursor.rowcount == 1:
+
+            liked = False
+
+        else:
+
+            await db.execute("""
+                INSERT INTO likes (user_id, artwork_id)
+                VALUES (?, ?)
+            """, (user_id, artwork_id))
+
+            liked = True
+
+        await db.commit()
+
+        return liked
+
+
+async def ban_user(user_id, reason):
+
+    async with aiosqlite.connect(DB_NAME) as db:
+
+        await db.execute("""
+            INSERT INTO banned_users (user_id, reason)
+            VALUES (?, ?)
+
+            ON CONFLICT(user_id) DO UPDATE SET
+                reason = excluded.reason
+
+        """, (user_id, reason))
+
+        await db.commit()
+
+
+async def unban_user(user_id):
+
+    async with aiosqlite.connect(DB_NAME) as db:
+
+        cursor = await db.execute("""
+            DELETE FROM banned_users
+            WHERE user_id = ?
+        """, (user_id,))
+
+        await db.commit()
+
+        return cursor.rowcount == 1
+
+
+async def get_ban(user_id):
+
+    async with aiosqlite.connect(DB_NAME) as db:
+
+        db.row_factory = aiosqlite.Row
+
+        async with db.execute("""
+            SELECT * FROM banned_users
+            WHERE user_id = ?
+        """, (user_id,)) as cursor:
+
+            return await cursor.fetchone()
+
+
+async def user_exists(user_id):
+
+    async with aiosqlite.connect(DB_NAME) as db:
+
+        async with db.execute("""
+            SELECT 1 FROM users
+            WHERE id = ?
+        """, (user_id,)) as cursor:
+
+            return await cursor.fetchone() is not None
+
+async def add_report(
+    reporter_id, target_type, target_id, reason
+):
+
+    async with aiosqlite.connect(DB_NAME) as db:
+
+        cursor = await db.execute("""
+            INSERT OR IGNORE INTO reports (
+                reporter_id,
+                target_type,
+                target_id,
+                reason
+            )
+            VALUES (?, ?, ?, ?)
+        """, (
+            reporter_id,
+            target_type,
+            target_id,
+            reason
+        ))
+
+        await db.commit()
+
+        if cursor.rowcount == 1:
+            return cursor.lastrowid
+
+        return None
+
+
+async def get_reports():
+
+    async with aiosqlite.connect(DB_NAME) as db:
+
+        db.row_factory = aiosqlite.Row
+
+        async with db.execute("""
+            SELECT * FROM reports
+            WHERE status = 'pending'
+            ORDER BY id DESC
+            LIMIT 20
+        """) as cursor:
+
+            return await cursor.fetchall()
+
+
+async def get_report(report_id):
+
+    async with aiosqlite.connect(DB_NAME) as db:
+
+        db.row_factory = aiosqlite.Row
+
+        async with db.execute("""
+            SELECT * FROM reports
+            WHERE id = ?
+        """, (report_id,)) as cursor:
+
+            return await cursor.fetchone()
+
+
+async def resolve_report(report_id, status):
+
+    if status not in ("resolved", "rejected"):
+        return False
+
+    async with aiosqlite.connect(DB_NAME) as db:
+
+        cursor = await db.execute("""
+            UPDATE reports
+            SET status = ?
+            WHERE id = ?
+            AND status = 'pending'
+        """, (status, report_id))
+
+        await db.commit()
+
+        return cursor.rowcount == 1
+
+async def get_target_owner(target_type, target_id):
+
+    queries = {
+        "artist": """
+            SELECT user_id FROM artists
+            WHERE user_id = ?
+        """,
+
+        "artwork": """
+            SELECT user_id FROM portfolio
+            WHERE id = ?
+        """,
+
+        "order": """
+            SELECT user_id FROM orders
+            WHERE id = ?
+        """
+    }
+
+    query = queries.get(target_type)
+
+    if query is None:
+        return None
+
+    async with aiosqlite.connect(DB_NAME) as db:
+
+        async with db.execute(
+            query, (target_id,)
+        ) as cursor:
+
+            result = await cursor.fetchone()
+
+            return result[0] if result else None
+
+async def get_platform_stats():
+
+    queries = {
+        "users": "SELECT COUNT(*) FROM users",
+        "artists": "SELECT COUNT(*) FROM artists",
+        "artworks": "SELECT COUNT(*) FROM portfolio",
+        "orders": "SELECT COUNT(*) FROM orders",
+        "likes": "SELECT COUNT(*) FROM likes",
+        "banned": "SELECT COUNT(*) FROM banned_users",
+
+        "completed": """
+            SELECT COUNT(*) FROM orders
+            WHERE status = 'completed'
+        """,
+
+        "reports": """
+            SELECT COUNT(*) FROM reports
+            WHERE status = 'pending'
+        """
+    }
+
+    stats = {}
+
+    async with aiosqlite.connect(DB_NAME) as db:
+
+        for key, query in queries.items():
+
+            async with db.execute(query) as cursor:
+
+                result = await cursor.fetchone()
+
+                stats[key] = result[0]
+
+    return stats
+
+async def toggle_availability(user_id):
+
+    async with aiosqlite.connect(DB_NAME) as db:
+
+        cursor = await db.execute("""
+            UPDATE artists
+            SET available = 1 - available
+            WHERE user_id = ?
+        """, (user_id,))
+
+        if cursor.rowcount != 1:
+
+            await db.rollback()
+            return None
+
+        async with db.execute("""
+            SELECT available FROM artists
+            WHERE user_id = ?
+        """, (user_id,)) as cursor:
+
+            result = await cursor.fetchone()
+
+        await db.commit()
+
+        return bool(result[0])
+
+async def accept_rules(user_id, version):
+
+    async with aiosqlite.connect(DB_NAME) as db:
+
+        await db.execute("""
+            INSERT INTO user_agreements (
+                user_id, version
+            )
+            VALUES (?, ?)
+
+            ON CONFLICT(user_id) DO UPDATE SET
+                version = excluded.version,
+                accepted_at = CURRENT_TIMESTAMP
+
+        """, (user_id, version))
+
+        await db.commit()
+
+
+async def has_accepted_rules(user_id, version):
+
+    async with aiosqlite.connect(DB_NAME) as db:
+
+        async with db.execute("""
+            SELECT 1 FROM user_agreements
+            WHERE user_id = ?
+            AND version = ?
+        """, (user_id, version)) as cursor:
+
+            return await cursor.fetchone() is not None
+

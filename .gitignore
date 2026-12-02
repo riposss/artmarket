@@ -1,0 +1,30 @@
+# Виртуальное окружение
+.venv/
+venv/
+
+# Конфиденциальные данные
+.env
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+
+# База данных
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+
+# Резервные копии
+backups/
+
+# Логи
+logs/
+
+# Редакторы кода
+.idea/
+.vscode/
+
+# Системные файлы
+.DS_Store
