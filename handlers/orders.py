@@ -2,6 +2,11 @@ from aiogram import Router, F
 from aiogram.types import Message, CallbackQuery
 from aiogram.fsm.context import FSMContext
 from database.db import get_ban
+from aiogram import Bot
+
+from database.db import delete_user_order
+from keyboards.orders import delete_order_menu
+from handlers.applications import send_notification
 
 from states.orders import CreateOrder
 from constants.styles import STYLES
@@ -17,7 +22,7 @@ from keyboards.orders import (
 from database.db import (
     add_user,
     add_order,
-    get_orders,
+    get_orders_page,
     get_order,
     get_my_orders,
     close_order
@@ -328,9 +333,10 @@ def order_text(order):
         "submitted": "🔵 Ожидает подтверждения",
         "completed": "✅ Выполнен",
         "closed": "🔴 Заказ закрыт",
-        "cancelled": "❌ Сделка отменена"
+        "cancelled": "❌ Сделка отменена",
+        "deleted": "🗑 Заказ удалён",
     }
-    
+
     status = statuses.get(
         order["status"],
         "Неизвестный статус"
@@ -355,28 +361,25 @@ async def show_orders(
 
     await state.clear()
 
-    orders = await get_orders()
+    order, total = await get_orders_page(0)
 
-    if not orders:
+    if order is None:
 
         await message.answer(
             "📋 Пока нет открытых заказов."
         )
         return
 
-    order = orders[0]
-
     await message.answer(
-        f"📋 Доступно заказов: {len(orders)}"
+        f"📋 Доступно заказов: {total}"
     )
 
     await message.answer(
         order_text(order),
         reply_markup=order_menu(
-            0, len(orders), order
+            0, total, order
         )
     )
-
 
 @router.callback_query(
     F.data.startswith("order_page:")
@@ -385,27 +388,29 @@ async def change_order(callback: CallbackQuery):
 
     index = int(callback.data.split(":")[1])
 
-    orders = await get_orders()
+    order, total = await get_orders_page(index)
 
-    if not 0 <= index < len(orders):
+    if order is None:
 
         await callback.answer(
-            "Заказ недоступен.",
+            "Заказ недоступен. "
+            "Откройте каталог заново.",
             show_alert=True
         )
         return
 
-    order = orders[index]
-
     await callback.answer()
 
     await callback.message.edit_text(
+
         order_text(order),
+
         reply_markup=order_menu(
-            index, len(orders), order
+            index,
+            total,
+            order
         )
     )
-
 
 @router.callback_query(F.data == "order_noop")
 async def order_page_number(callback: CallbackQuery):
@@ -516,7 +521,11 @@ async def finish_order(callback: CallbackQuery):
 
     await callback.message.edit_text(
         order_text(order),
-        reply_markup=None
+
+        reply_markup=my_order_menu(
+            order_id,
+            order["status"]
+        )
     )
 
 @router.callback_query(F.data == "cancel_order")
@@ -568,4 +577,140 @@ async def invalid_order_input(message: Message):
 
     await message.answer(
         "Пожалуйста, отправьте текст."
+    )
+
+@router.callback_query(
+    F.data.startswith("delete_order:")
+)
+async def ask_delete_order(
+    callback: CallbackQuery
+):
+
+    order_id = int(
+        callback.data.split(":")[1]
+    )
+
+    order = await get_order(order_id)
+
+    if (
+        not order
+        or order["user_id"] != callback.from_user.id
+        or order["hidden_by_owner"]
+    ):
+
+        await callback.answer(
+            "Заказ недоступен.",
+            show_alert=True
+        )
+        return
+
+    if order["status"] not in (
+        "open",
+        "closed",
+        "completed",
+        "cancelled"
+    ):
+
+        await callback.answer(
+            "Сначала завершите или отмените сделку.",
+            show_alert=True
+        )
+        return
+
+    await callback.answer()
+
+    if order["status"] in ("completed", "cancelled"):
+
+        text = (
+            f"📁 Скрыть заказ #{order_id}?\n\n"
+            "История сделки сохранится."
+        )
+
+    else:
+
+        text = (
+            f"⚠️ Удаление заказа #{order_id}\n\n"
+
+            f"🎨 {order['title']}\n\n"
+
+            "Заказ исчезнет из каталога, "
+            "а ожидающие отклики будут закрыты.\n\n"
+
+            "Вы уверены?"
+        )
+
+    await callback.message.answer(
+        text,
+        reply_markup=delete_order_menu(order_id)
+    )
+
+@router.callback_query(
+    F.data.startswith("confirm_delete_order:")
+)
+async def confirm_delete_order(
+    callback: CallbackQuery,
+    bot: Bot
+):
+
+    order_id = int(
+        callback.data.split(":")[1]
+    )
+
+    result = await delete_user_order(
+        order_id,
+        callback.from_user.id
+    )
+
+    if result is None:
+
+        await callback.answer(
+            "Удаление заказа недоступно.",
+            show_alert=True
+        )
+        return
+
+    await callback.answer()
+
+    if result["status"] in (
+        "completed",
+        "cancelled"
+    ):
+
+        text = (
+            f"✅ Заказ #{order_id} скрыт.\n\n"
+            "История сделки сохранена."
+        )
+
+    else:
+
+        text = (
+            f"✅ Заказ #{order_id} успешно удалён."
+        )
+
+    await callback.message.edit_text(text)
+
+    for artist_id in result["artists"]:
+
+        await send_notification(
+            bot,
+            artist_id,
+
+            f"📢 Заказ #{order_id}, на который "
+            "вы откликнулись, был удалён "
+            "заказчиком.\n\n"
+
+            "Ваш отклик закрыт."
+        )
+
+@router.callback_query(
+    F.data == "abort_delete_order"
+)
+async def abort_delete_order(
+    callback: CallbackQuery
+):
+
+    await callback.answer()
+
+    await callback.message.edit_text(
+        "✅ Заказ не удалён."
     )

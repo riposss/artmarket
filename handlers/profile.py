@@ -5,6 +5,8 @@ from constants.styles import STYLES
 from keyboards.styles import artist_styles_menu
 from database.db import get_artist_stats
 from database.db import toggle_availability
+from database.db import delete_artist_profile
+from keyboards.profile import delete_profile_menu
 
 from states.profile import ArtistProfile
 
@@ -375,3 +377,104 @@ async def change_availability(
         )
 
     await callback.message.answer(text)
+
+@router.callback_query(
+    F.data == "delete_artist_profile"
+)
+async def ask_delete_profile(
+    callback: CallbackQuery
+):
+
+    artist = await get_artist(
+        callback.from_user.id
+    )
+
+    if artist is None:
+
+        await callback.answer(
+            "У вас нет профиля художника.",
+            show_alert=True
+        )
+        return
+
+    await callback.answer()
+
+    await callback.message.answer(
+        "⚠️ Удаление профиля художника\n\n"
+
+        "Ваша анкета исчезнет из каталога.\n"
+        "Портфолио и лайки будут удалены.\n"
+        "Ожидающие отклики будут закрыты.\n\n"
+
+        "История сделок, рейтинг и отзывы "
+        "сохранятся.\n\n"
+
+        "При наличии активных сделок "
+        "удаление невозможно.\n\n"
+
+        "Вы уверены?",
+
+        reply_markup=delete_profile_menu
+    )
+
+@router.callback_query(
+    F.data == "confirm_delete_profile"
+)
+async def confirm_delete_profile(
+    callback: CallbackQuery,
+    state: FSMContext
+):
+
+    result = await delete_artist_profile(
+        callback.from_user.id
+    )
+
+    if result == "active_deals":
+
+        await callback.answer(
+            "Сначала завершите или отмените "
+            "активные сделки.",
+            show_alert=True
+        )
+        return
+
+    if result == "not_found":
+
+        await callback.answer(
+            "Профиль уже удалён.",
+            show_alert=True
+        )
+        return
+
+    current_state = await state.get_state()
+
+    if current_state in ArtistProfile.__all_states_names__:
+
+        await state.clear()
+
+    await callback.answer(
+        "Профиль удалён."
+    )
+
+    await callback.message.edit_text(
+        "✅ Профиль художника успешно удалён.\n\n"
+
+        "Вы можете продолжать пользоваться "
+        "ArtMarket как заказчик или создать "
+        "новую анкету художника.",
+
+        reply_markup=create_profile_menu
+    )
+
+@router.callback_query(
+    F.data == "abort_delete_profile"
+)
+async def abort_delete_profile(
+    callback: CallbackQuery
+):
+
+    await callback.answer()
+
+    await callback.message.edit_text(
+        "✅ Удаление профиля отменено."
+    )

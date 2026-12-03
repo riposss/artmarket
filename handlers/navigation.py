@@ -34,9 +34,9 @@ async def cancel_current_action(
     )
     
 @fallback_router.callback_query()
-async def unknown_callback(
-    callback: CallbackQuery
-):
+async def unknown_callback(callback: CallbackQuery):
+
+    print(f"Необработанный callback: {callback.data}")
 
     await callback.answer(
         "Эта кнопка больше неактуальна. "

@@ -30,10 +30,16 @@ artist_profile_menu = InlineKeyboardMarkup(
                 callback_data="portfolio"
             )
         ],
-                [
+        [
             InlineKeyboardButton(
                 text="🔄 Изменить статус занятости",
                 callback_data="toggle_availability"
+            )
+        ],
+        [
+            InlineKeyboardButton(
+                text="🗑 Удалить профиль",
+                callback_data="delete_artist_profile"
             )
         ]
     ]
@@ -45,6 +51,23 @@ cancel_menu = InlineKeyboardMarkup(
             InlineKeyboardButton(
                 text="❌ Отмена",
                 callback_data="cancel_profile"
+            )
+        ]
+    ]
+)
+
+delete_profile_menu = InlineKeyboardMarkup(
+    inline_keyboard=[
+        [
+            InlineKeyboardButton(
+                text="🗑 Да, удалить профиль",
+                callback_data="confirm_delete_profile"
+            )
+        ],
+        [
+            InlineKeyboardButton(
+                text="⬅️ Отмена",
+                callback_data="abort_delete_profile"
             )
         ]
     ]

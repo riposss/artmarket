@@ -24,6 +24,22 @@ class AccessMiddleware(BaseMiddleware):
 
             return await handler(event, data)
 
+        # НАЧАЛО НОВОГО КОДА
+
+        if isinstance(event, Message):
+
+            command = (event.text or "").split()
+
+            if command and command[0].split("@")[0] in (
+                "/support",
+                "/privacy",
+                "/rules"
+            ):
+
+                return await handler(event, data)
+
+        # КОНЕЦ НОВОГО КОДА
+
         ban = await get_ban(user.id)
 
         if ban:

@@ -20,6 +20,7 @@ async def get_db():
 
 async def init_db():
     async with get_db() as db:
+        await db.execute("PRAGMA journal_mode = WAL")
 
         await db.execute("""
             CREATE TABLE IF NOT EXISTS users (
@@ -234,6 +235,103 @@ async def init_db():
                 )
             """)
 
+        # Индексы портфолио
+        await db.execute("""
+            CREATE INDEX IF NOT EXISTS idx_portfolio_user
+            ON portfolio(user_id, id DESC)
+        """)
+
+        # Индексы каталога художников
+        await db.execute("""
+            CREATE INDEX IF NOT EXISTS idx_artists_available
+            ON artists(available, created_at DESC, user_id DESC)
+        """)
+
+        # Индексы избранного
+        await db.execute("""
+            CREATE INDEX IF NOT EXISTS idx_favorites_user_date
+            ON favorites(user_id, created_at DESC)
+        """)
+
+        # Индексы заказов
+        await db.execute("""
+            CREATE INDEX IF NOT EXISTS idx_orders_status
+            ON orders(status, id DESC)
+        """)
+
+        await db.execute("""
+            CREATE INDEX IF NOT EXISTS idx_orders_user
+            ON orders(user_id, id DESC)
+        """)
+
+        # Индексы откликов
+        await db.execute("""
+            CREATE INDEX IF NOT EXISTS idx_applications_artist
+            ON applications(artist_id, id DESC)
+        """)
+
+        await db.execute("""
+            CREATE INDEX IF NOT EXISTS idx_applications_order
+            ON applications(order_id, status)
+        """)
+
+        # Индексы отзывов
+        await db.execute("""
+            CREATE INDEX IF NOT EXISTS idx_reviews_artist
+            ON reviews(artist_id, id DESC)
+        """)
+
+        # Индексы лайков
+        await db.execute("""
+            CREATE INDEX IF NOT EXISTS idx_likes_artwork
+            ON likes(artwork_id)
+        """)
+
+        # Индексы жалоб
+        await db.execute("""
+            CREATE INDEX IF NOT EXISTS idx_reports_status
+            ON reports(status, id DESC)
+        """)
+
+        # Индексы запросов отмены
+        await db.execute("""
+            CREATE INDEX IF NOT EXISTS idx_cancellation_pending_time
+            ON cancellation_requests(created_at)
+            WHERE status = 'pending'
+        """)
+
+        async with db.execute(
+            "PRAGMA table_info(artists)"
+        ) as cursor:
+
+            columns = await cursor.fetchall()
+
+        if "is_deleted" not in [
+            column[1] for column in columns
+        ]:
+
+            await db.execute("""
+                ALTER TABLE artists
+                ADD COLUMN is_deleted
+                INTEGER NOT NULL DEFAULT 0
+            """)
+        async with db.execute(
+            "PRAGMA table_info(orders)"
+        ) as cursor:
+
+            columns = await cursor.fetchall()
+
+        if "hidden_by_owner" not in [
+            column[1] for column in columns
+        ]:
+
+            await db.execute("""
+                ALTER TABLE orders
+
+                ADD COLUMN hidden_by_owner
+                INTEGER NOT NULL DEFAULT 0
+            """)
+
         await db.commit()
 
 
@@ -268,7 +366,14 @@ async def add_artist(user_id, nickname, style,
                 style = excluded.style,
                 description = excluded.description,
                 price = excluded.price,
-                deadline = excluded.deadline
+                deadline = excluded.deadline,
+
+                available = CASE
+                    WHEN artists.is_deleted = 1 THEN 1
+                    ELSE artists.available
+                END,
+
+                is_deleted = 0
 
         """, (user_id, nickname, style,
               description, price, deadline))
@@ -277,14 +382,18 @@ async def add_artist(user_id, nickname, style,
 
 
 async def get_artist(user_id):
+
     async with get_db() as db:
 
         db.row_factory = aiosqlite.Row
 
-        async with db.execute(
-            "SELECT * FROM artists WHERE user_id = ?",
-            (user_id,)
-        ) as cursor:
+        async with db.execute("""
+            SELECT * FROM artists
+
+            WHERE user_id = ?
+            AND is_deleted = 0
+
+        """, (user_id,)) as cursor:
 
             return await cursor.fetchone()
 
@@ -296,7 +405,9 @@ async def add_artwork(user_id, file_id, description):
             INSERT INTO portfolio (user_id, file_id, description)
             SELECT ?, ?, ?
             WHERE EXISTS (
-                SELECT 1 FROM artists WHERE user_id = ?
+                SELECT 1 FROM artists
+                WHERE user_id = ?
+                AND is_deleted = 0
             )
             AND (
                 SELECT COUNT(*) FROM portfolio
@@ -401,6 +512,7 @@ async def add_favorite(user_id, artist_id):
             )
             AND EXISTS (
                 SELECT 1 FROM artists WHERE user_id = ?
+                AND is_deleted = 0
             )
         """, (user_id, artist_id, user_id, artist_id))
 
@@ -435,6 +547,7 @@ async def get_favorites(user_id):
             JOIN users
                 ON artists.user_id = users.id
             WHERE favorites.user_id = ?
+            AND artists.is_deleted = 0
             AND artists.user_id NOT IN (
                 SELECT user_id FROM banned_users
             )
@@ -558,13 +671,16 @@ async def get_my_orders(user_id):
 
         async with db.execute("""
             SELECT * FROM orders
+
             WHERE user_id = ?
+            AND hidden_by_owner = 0
+
             ORDER BY id DESC
+
         """, (user_id,)) as cursor:
 
             return await cursor.fetchall()
-
-
+        
 async def close_order(order_id, user_id):
 
     async with get_db() as db:
@@ -620,6 +736,7 @@ async def add_application(
             AND EXISTS (
                 SELECT 1 FROM artists
                 WHERE user_id = ?
+                AND is_deleted = 0
                 AND user_id NOT IN (
                     SELECT user_id FROM banned_users
                 )
@@ -1129,7 +1246,13 @@ async def toggle_like(user_id, artwork_id):
 
         async with db.execute("""
             SELECT user_id FROM portfolio
+
             WHERE id = ?
+
+            AND user_id NOT IN (
+                SELECT user_id FROM banned_users
+            )
+
         """, (artwork_id,)) as cursor:
 
             artwork = await cursor.fetchone()
@@ -1375,6 +1498,7 @@ async def toggle_availability(user_id):
             UPDATE artists
             SET available = 1 - available
             WHERE user_id = ?
+            AND is_deleted = 0
         """, (user_id,))
 
         if cursor.rowcount != 1:
@@ -1781,3 +1905,631 @@ async def process_expired_cancellations():
         await db.commit()
 
         return results
+
+async def get_orders_page(index=0):
+
+    async with get_db() as db:
+
+        db.row_factory = aiosqlite.Row
+
+        await db.execute("BEGIN")
+
+        async with db.execute("""
+            SELECT COUNT(*)
+            FROM orders
+
+            JOIN users ON orders.user_id = users.id
+
+            WHERE orders.status = 'open'
+
+            AND orders.user_id NOT IN (
+                SELECT user_id FROM banned_users
+            )
+
+        """) as cursor:
+
+            total = (await cursor.fetchone())[0]
+
+        if not 0 <= index < total:
+
+            return None, total
+
+        async with db.execute("""
+            SELECT orders.*, users.username
+
+            FROM orders
+
+            JOIN users ON orders.user_id = users.id
+
+            WHERE orders.status = 'open'
+
+            AND orders.user_id NOT IN (
+                SELECT user_id FROM banned_users
+            )
+
+            ORDER BY orders.id DESC
+
+            LIMIT 1 OFFSET ?
+
+        """, (index,)) as cursor:
+
+            order = await cursor.fetchone()
+
+        return order, total
+
+async def get_artists_page(index=0):
+
+    async with get_db() as db:
+
+        db.row_factory = aiosqlite.Row
+
+        await db.execute("BEGIN")
+
+        async with db.execute("""
+            SELECT COUNT(*)
+            FROM artists
+
+            JOIN users
+                ON artists.user_id = users.id
+
+            WHERE artists.available = 1
+
+            AND artists.user_id NOT IN (
+                SELECT user_id FROM banned_users
+            )
+
+        """) as cursor:
+
+            total = (await cursor.fetchone())[0]
+
+        if not 0 <= index < total:
+
+            return None, total
+
+        async with db.execute("""
+            SELECT artists.*, users.username
+
+            FROM artists
+
+            JOIN users
+                ON artists.user_id = users.id
+
+            WHERE artists.available = 1
+
+            AND artists.user_id NOT IN (
+                SELECT user_id FROM banned_users
+            )
+
+            ORDER BY artists.created_at DESC,
+                     artists.user_id DESC
+
+            LIMIT 1 OFFSET ?
+
+        """, (index,)) as cursor:
+
+            artist = await cursor.fetchone()
+
+        return artist, total
+
+async def search_artists_page(
+    index=0,
+    nickname=None,
+    style=None,
+    max_price=None
+):
+
+    async with get_db() as db:
+
+        db.row_factory = aiosqlite.Row
+
+        await db.create_function(
+            "casefold",
+            1,
+            lambda text: (text or "").casefold()
+        )
+
+        await db.create_function(
+            "has_style",
+            2,
+            lambda styles, target: int(
+                (target or "").casefold() in [
+                    item.strip().casefold()
+                    for item in (styles or "").split(",")
+                ]
+            )
+        )
+
+        conditions = [
+            "artists.available = 1",
+
+            """artists.user_id NOT IN (
+                SELECT user_id FROM banned_users
+            )"""
+        ]
+
+        params = []
+
+        if nickname:
+
+            conditions.append(
+                "instr(casefold(artists.nickname), ?) > 0"
+            )
+
+            params.append(nickname.casefold())
+
+        if style:
+
+            conditions.append(
+                "has_style(artists.style, ?) = 1"
+            )
+
+            params.append(style)
+
+        if max_price is not None:
+
+            conditions.append(
+                "artists.price <= ?"
+            )
+
+            params.append(max_price)
+
+        where_clause = " AND ".join(conditions)
+
+        await db.execute("BEGIN")
+
+        async with db.execute(f"""
+            SELECT COUNT(*)
+
+            FROM artists
+
+            JOIN users
+                ON artists.user_id = users.id
+
+            WHERE {where_clause}
+
+        """, params) as cursor:
+
+            total = (await cursor.fetchone())[0]
+
+        if not 0 <= index < total:
+
+            return None, total
+
+        async with db.execute(f"""
+            SELECT artists.*, users.username
+
+            FROM artists
+
+            JOIN users
+                ON artists.user_id = users.id
+
+            WHERE {where_clause}
+
+            ORDER BY artists.created_at DESC,
+                     artists.user_id DESC
+
+            LIMIT 1 OFFSET ?
+
+        """, (*params, index)) as cursor:
+
+            artist = await cursor.fetchone()
+
+        return artist, total
+
+async def get_gallery_page(
+    index=0,
+    sort="new",
+    style=None,
+    artwork_id=None
+):
+
+    async with get_db() as db:
+
+        db.row_factory = aiosqlite.Row
+
+        await db.create_function(
+            "has_style",
+            2,
+            lambda styles, target: int(
+                (target or "").casefold() in [
+                    item.strip().casefold()
+                    for item in (styles or "").split(",")
+                ]
+            )
+        )
+
+        conditions = [
+            """portfolio.user_id NOT IN (
+                SELECT user_id FROM banned_users
+            )"""
+        ]
+
+        params = []
+
+        if style:
+
+            conditions.append(
+                "has_style(artists.style, ?) = 1"
+            )
+
+            params.append(style)
+
+        where_clause = " AND ".join(conditions)
+
+        order_clause = (
+            "likes_count DESC, id DESC"
+            if sort == "popular"
+            else "id DESC"
+        )
+
+        await db.execute("BEGIN")
+
+        async with db.execute(f"""
+            SELECT COUNT(*)
+
+            FROM portfolio
+
+            JOIN artists
+                ON portfolio.user_id = artists.user_id
+
+            WHERE {where_clause}
+
+        """, params) as cursor:
+
+            total = (await cursor.fetchone())[0]
+
+        if artwork_id is None:
+
+            if not 0 <= index < total:
+
+                return None, total, index
+
+            async with db.execute(f"""
+                SELECT portfolio.*,
+                       artists.nickname,
+                       artists.style,
+
+                       (
+                           SELECT COUNT(*)
+                           FROM likes
+                           WHERE artwork_id = portfolio.id
+                       ) AS likes_count
+
+                FROM portfolio
+
+                JOIN artists
+                    ON portfolio.user_id = artists.user_id
+
+                WHERE {where_clause}
+
+                ORDER BY {order_clause}
+
+                LIMIT 1 OFFSET ?
+
+            """, (*params, index)) as cursor:
+
+                work = await cursor.fetchone()
+
+            return work, total, index
+
+        async with db.execute(f"""
+            WITH gallery AS (
+
+                SELECT portfolio.*,
+                       artists.nickname,
+                       artists.style,
+
+                       (
+                           SELECT COUNT(*)
+                           FROM likes
+                           WHERE artwork_id = portfolio.id
+                       ) AS likes_count
+
+                FROM portfolio
+
+                JOIN artists
+                    ON portfolio.user_id = artists.user_id
+
+                WHERE {where_clause}
+            ),
+
+            ranked AS (
+
+                SELECT gallery.*,
+
+                       ROW_NUMBER() OVER (
+                           ORDER BY {order_clause}
+                       ) - 1 AS position
+
+                FROM gallery
+            )
+
+            SELECT *
+            FROM ranked
+            WHERE id = ?
+
+        """, (*params, artwork_id)) as cursor:
+
+            work = await cursor.fetchone()
+
+        if work is None:
+
+            return None, total, index
+
+        return work, total, work["position"]
+
+async def get_available_artist(artist_id):
+
+    async with get_db() as db:
+
+        db.row_factory = aiosqlite.Row
+
+        async with db.execute("""
+            SELECT artists.*, users.username
+
+            FROM artists
+
+            JOIN users
+                ON artists.user_id = users.id
+
+            WHERE artists.user_id = ?
+            AND artists.available = 1
+
+            AND artists.user_id NOT IN (
+                SELECT user_id FROM banned_users
+            )
+
+        """, (artist_id,)) as cursor:
+
+            return await cursor.fetchone()
+
+async def get_random_gallery_ids(style=None):
+
+    async with get_db() as db:
+
+        await db.create_function(
+            "has_style",
+            2,
+            lambda styles, target: int(
+                (target or "").casefold() in [
+                    item.strip().casefold()
+                    for item in (styles or "").split(",")
+                ]
+            )
+        )
+
+        async with db.execute("""
+            SELECT portfolio.id,
+                   portfolio.user_id
+
+            FROM portfolio
+
+            JOIN artists
+                ON portfolio.user_id = artists.user_id
+
+            WHERE portfolio.user_id NOT IN (
+                SELECT user_id FROM banned_users
+            )
+
+            AND (
+                ? IS NULL
+                OR has_style(artists.style, ?) = 1
+            )
+
+        """, (style, style)) as cursor:
+
+            return await cursor.fetchall()
+
+async def get_random_gallery_work(artwork_id):
+
+    async with get_db() as db:
+
+        db.row_factory = aiosqlite.Row
+
+        async with db.execute("""
+            SELECT portfolio.*,
+                   artists.nickname,
+                   artists.style,
+
+                   (
+                       SELECT COUNT(*)
+                       FROM likes
+                       WHERE artwork_id = portfolio.id
+                   ) AS likes_count
+
+            FROM portfolio
+
+            JOIN artists
+                ON portfolio.user_id = artists.user_id
+
+            WHERE portfolio.id = ?
+
+            AND portfolio.user_id NOT IN (
+                SELECT user_id FROM banned_users
+            )
+
+        """, (artwork_id,)) as cursor:
+
+            return await cursor.fetchone()
+
+async def delete_artist_profile(user_id):
+
+    async with get_db() as db:
+
+        await db.execute("BEGIN IMMEDIATE")
+
+        async with db.execute("""
+            SELECT 1 FROM artists
+            WHERE user_id = ?
+            AND is_deleted = 0
+        """, (user_id,)) as cursor:
+
+            artist = await cursor.fetchone()
+
+        if not artist:
+
+            await db.rollback()
+            return "not_found"
+
+        # Проверяем активные сделки художника
+        async with db.execute("""
+            SELECT 1
+            FROM applications
+
+            JOIN orders
+                ON applications.order_id = orders.id
+
+            WHERE applications.artist_id = ?
+            AND applications.status = 'accepted'
+            AND orders.status IN (
+                'assigned',
+                'in_progress',
+                'submitted'
+            )
+
+            LIMIT 1
+
+        """, (user_id,)) as cursor:
+
+            active_deal = await cursor.fetchone()
+
+        if active_deal:
+
+            await db.rollback()
+            return "active_deals"
+
+        # Удаляем лайки на рисунках
+        await db.execute("""
+            DELETE FROM likes
+
+            WHERE artwork_id IN (
+                SELECT id FROM portfolio
+                WHERE user_id = ?
+            )
+
+        """, (user_id,))
+
+        # Удаляем портфолио
+        await db.execute("""
+            DELETE FROM portfolio
+            WHERE user_id = ?
+        """, (user_id,))
+
+        # Удаляем анкету из избранного
+        await db.execute("""
+            DELETE FROM favorites
+            WHERE artist_id = ?
+        """, (user_id,))
+
+        # Закрываем ожидающие отклики
+        await db.execute("""
+            UPDATE applications
+            SET status = 'rejected'
+
+            WHERE artist_id = ?
+            AND status = 'pending'
+
+        """, (user_id,))
+
+        # Скрываем профиль
+        await db.execute("""
+            UPDATE artists
+
+            SET is_deleted = 1,
+                available = 0
+
+            WHERE user_id = ?
+
+        """, (user_id,))
+
+        await db.commit()
+
+        return "deleted"
+
+async def delete_user_order(order_id, user_id):
+
+    async with get_db() as db:
+
+        await db.execute("BEGIN IMMEDIATE")
+
+        async with db.execute("""
+            SELECT status FROM orders
+
+            WHERE id = ?
+            AND user_id = ?
+            AND hidden_by_owner = 0
+
+        """, (order_id, user_id)) as cursor:
+
+            order = await cursor.fetchone()
+
+        if order is None:
+
+            await db.rollback()
+            return None
+
+        status = order[0]
+
+        if status not in (
+            "open",
+            "closed",
+            "completed",
+            "cancelled"
+        ):
+
+            await db.rollback()
+            return None
+
+        notified_artists = []
+
+        if status in ("open", "closed"):
+
+            async with db.execute("""
+                SELECT artist_id
+                FROM applications
+
+                WHERE order_id = ?
+                AND status = 'pending'
+
+            """, (order_id,)) as cursor:
+
+                rows = await cursor.fetchall()
+
+            notified_artists = [
+                row[0] for row in rows
+            ]
+
+            await db.execute("""
+                UPDATE applications
+                SET status = 'rejected'
+
+                WHERE order_id = ?
+                AND status = 'pending'
+
+            """, (order_id,))
+
+            await db.execute("""
+                UPDATE orders
+
+                SET status = 'deleted',
+                    hidden_by_owner = 1,
+                    reference_id = NULL
+
+                WHERE id = ?
+
+            """, (order_id,))
+
+        else:
+
+            await db.execute("""
+                UPDATE orders
+                SET hidden_by_owner = 1
+                WHERE id = ?
+            """, (order_id,))
+
+        await db.commit()
+
+        return {
+            "status": status,
+            "artists": notified_artists
+        }

@@ -28,3 +28,8 @@ logs/
 
 # Системные файлы
 .DS_Store
+
+# Testing
+.pytest_cache/
+.coverage
+htmlcov/

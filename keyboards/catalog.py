@@ -37,12 +37,12 @@ def catalog_menu(index, total, artist_id, username):
             )
         ])
 
-        buttons.append([
-            InlineKeyboardButton(
-                text="❤️ В избранное",
-                callback_data=f"favorite_add:{artist_id}"
-            )
-         ])
+    buttons.append([
+        InlineKeyboardButton(
+            text="❤️ В избранное",
+            callback_data=f"favorite_add:{artist_id}"
+        )
+    ])
         
     navigation = []
 
@@ -135,6 +135,63 @@ def search_result_menu(artist_id, username):
                 url=f"https://t.me/{username}"
             )
         ])
+
+    return InlineKeyboardMarkup(
+        inline_keyboard=buttons
+    )
+
+def search_page_menu(
+    index,
+    total,
+    artist_id,
+    username,
+    search_id
+):
+
+    buttons = search_result_menu(
+        artist_id,
+        username
+    ).inline_keyboard
+
+    navigation = []
+
+    if index > 0:
+
+        navigation.append(
+            InlineKeyboardButton(
+                text="⬅️ Назад",
+                callback_data=(
+                    f"search_page:{search_id}:{index - 1}"
+                )
+            )
+        )
+
+    navigation.append(
+        InlineKeyboardButton(
+            text=f"{index + 1}/{total}",
+            callback_data="catalog_page"
+        )
+    )
+
+    if index < total - 1:
+
+        navigation.append(
+            InlineKeyboardButton(
+                text="Далее ➡️",
+                callback_data=(
+                    f"search_page:{search_id}:{index + 1}"
+                )
+            )
+        )
+
+    buttons.append(navigation)
+
+    buttons.append([
+        InlineKeyboardButton(
+            text="🔎 Новый поиск",
+            callback_data="new_artist_search"
+        )
+    ])
 
     return InlineKeyboardMarkup(
         inline_keyboard=buttons

@@ -159,6 +159,45 @@ def my_order_menu(order_id, status="open"):
             )
         ])
 
+    if status in ("open", "closed"):
+
+        buttons.append([
+            InlineKeyboardButton(
+                text="🗑 Удалить заказ",
+                callback_data=f"delete_order:{order_id}"
+            )
+        ])
+
+    if status in ("completed", "cancelled"):
+
+        buttons.append([
+            InlineKeyboardButton(
+                text="📁 Скрыть из списка",
+                callback_data=f"delete_order:{order_id}"
+            )
+        ])
+
     return InlineKeyboardMarkup(
         inline_keyboard=buttons
+    )
+
+def delete_order_menu(order_id):
+
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(
+                    text="✅ Подтвердить",
+                    callback_data=(
+                        f"confirm_delete_order:{order_id}"
+                    )
+                )
+            ],
+            [
+                InlineKeyboardButton(
+                    text="⬅️ Отмена",
+                    callback_data="abort_delete_order"
+                )
+            ]
+        ]
     )

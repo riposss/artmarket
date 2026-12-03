@@ -2,6 +2,14 @@ from aiogram import Router, F
 from aiogram.types import Message, CallbackQuery
 from aiogram.filters import Command
 from aiogram.fsm.context import FSMContext
+from constants.privacy import PRIVACY_TEXT
+
+from config import SUPPORT_USERNAME
+
+from aiogram.types import (
+    InlineKeyboardMarkup,
+    InlineKeyboardButton
+)
 
 from constants.rules import (
     RULES_TEXT,
@@ -88,4 +96,66 @@ async def decline_rules(callback: CallbackQuery):
         "Для использования ArtMarket "
         "необходимо принять правила.\n\n"
         "Открыть правила: /rules"
+    )
+
+@router.message(Command("privacy"))
+async def show_privacy(message: Message):
+
+    await message.answer(
+        PRIVACY_TEXT
+    )
+
+
+@router.message(Command("support"))
+async def show_support(message: Message):
+
+    if not SUPPORT_USERNAME:
+
+        await message.answer(
+            "Поддержка временно недоступна."
+        )
+
+        return
+
+    keyboard = InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(
+                    text="💬 Написать в поддержку",
+                    url=f"https://t.me/{SUPPORT_USERNAME}"
+                )
+            ]
+        ]
+    )
+
+    await message.answer(
+
+        "🛡 Поддержка ArtMarket\n\n"
+
+        "Вы можете обратиться к нам, если:\n\n"
+
+        "• Возникла проблема со сделкой.\n"
+        "• Вы обнаружили ошибку в работе бота.\n"
+        "• Нарушены ваши авторские права.\n"
+        "• Вы хотите обжаловать блокировку.\n"
+        "• У вас есть вопросы о персональных данных.\n"
+        "• Вы хотите предложить улучшение.\n\n"
+
+        "При обращении по сделке укажите "
+        "её номер и опишите ситуацию.",
+
+        reply_markup=keyboard
+    )
+
+@router.callback_query(
+    F.data == "show_privacy"
+)
+async def privacy_callback(
+    callback: CallbackQuery
+):
+
+    await callback.answer()
+
+    await callback.message.answer(
+        PRIVACY_TEXT
     )

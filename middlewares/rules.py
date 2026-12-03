@@ -20,10 +20,19 @@ class RulesMiddleware(BaseMiddleware):
 
         if isinstance(event, Message):
 
-            if event.text in (
+            command = (event.text or "").split()
+
+            command = (
+                command[0].split("@")[0]
+                if command else ""
+            )
+
+            if command in (
                 "/rules",
-                "📜 Правила"
-            ):
+                "/privacy",
+                "/support"
+            ) or event.text == "📜 Правила":
+
                 return await handler(event, data)
 
         if isinstance(event, CallbackQuery):
@@ -32,7 +41,11 @@ class RulesMiddleware(BaseMiddleware):
 
             if (
                 callback_data.startswith("accept_rules:")
-                or callback_data == "decline_rules"
+
+                or callback_data in (
+                    "decline_rules",
+                    "show_privacy"
+                )
             ):
 
                 return await handler(event, data)

@@ -10,6 +10,12 @@ rules_menu = InlineKeyboardMarkup(
     inline_keyboard=[
         [
             InlineKeyboardButton(
+                text="🔐 Политика конфиденциальности",
+                callback_data="show_privacy"
+            )
+        ],
+        [
+            InlineKeyboardButton(
                 text="✅ Принимаю правила",
                 callback_data=f"accept_rules:{RULES_VERSION}"
             )

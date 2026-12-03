@@ -58,15 +58,35 @@ def gallery_menu(
 
     builder.row(
         InlineKeyboardButton(
-            text="🔥 Популярное",
+            text=(
+                "✅ Популярное"
+                if sort == "popular"
+                else "🔥 Популярное"
+            ),
             callback_data=f"gallery:popular:{style}:0"
         ),
+
         InlineKeyboardButton(
-            text="🆕 Новое",
+            text=(
+                "✅ Новое"
+                if sort == "new"
+                else "🆕 Новое"
+            ),
             callback_data=f"gallery:new:{style}:0"
         )
     )
 
+    builder.row(
+        InlineKeyboardButton(
+            text=(
+                "✅ Случайное"
+                if sort.startswith("r_")
+                else "🎲 Случайное"
+            ),
+            callback_data=f"gallery:random:{style}:0"
+        )
+    )
+    
     builder.row(
         InlineKeyboardButton(
             text="🎨 Выбрать стиль",

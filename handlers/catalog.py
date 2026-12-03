@@ -1,7 +1,12 @@
+from collections import OrderedDict
+from secrets import token_hex
+from time import monotonic
+
+from database.db import search_artists_page
+from keyboards.catalog import search_page_menu
 from keyboards.styles import styles_menu
 from constants.styles import STYLES
 from states.catalog import SearchArtist
-from database.db import search_artists
 from database.db import get_artist_stats
 from database.db import get_ban
 
@@ -14,7 +19,7 @@ from aiogram.types import Message, CallbackQuery
 from aiogram.fsm.context import FSMContext
 
 from database.db import (
-    get_artists,
+    get_artists_page,
     get_portfolio,
     get_artist,
     count_artists,
@@ -24,6 +29,48 @@ from keyboards.catalog import catalog_menu
 
 
 router = Router()
+
+SEARCH_CACHE = OrderedDict()
+
+SEARCH_TTL = 3600
+
+MAX_SEARCH_SESSIONS = 1000
+
+
+def save_search(user_id, filters):
+
+    search_id = token_hex(8)
+
+    SEARCH_CACHE[search_id] = {
+        "user_id": user_id,
+        "filters": filters,
+        "created_at": monotonic()
+    }
+
+    while len(SEARCH_CACHE) > MAX_SEARCH_SESSIONS:
+
+        SEARCH_CACHE.popitem(last=False)
+
+    return search_id
+
+
+def get_search(search_id, user_id):
+
+    search = SEARCH_CACHE.get(search_id)
+
+    if search is None:
+        return None
+
+    if monotonic() - search["created_at"] >= SEARCH_TTL:
+
+        SEARCH_CACHE.pop(search_id, None)
+
+        return None
+
+    if search["user_id"] != user_id:
+        return None
+
+    return search["filters"]
 
 
 # Формирование текста анкеты
@@ -67,31 +114,30 @@ async def open_catalog(
         reply_markup=search_menu
     )
 
-    artists = await get_artists()
+    artist, total = await get_artists_page(0)
 
-    if not artists:
+    if artist is None:
+
         await message.answer(
             "🎨 Пока нет доступных художников."
         )
         return
 
-    artist = artists[0]
-
     await message.answer(
         "🎨 Каталог художников\n\n"
-        f"Доступно анкет: {len(artists)}"
+        f"Доступно анкет: {total}"
     )
 
     await message.answer(
         await artist_text(artist),
+
         reply_markup=catalog_menu(
             0,
-            len(artists),
+            total,
             artist["user_id"],
             artist["username"]
         )
     )
-
 
 # Переключение между художниками
 @router.callback_query(F.data.startswith("artist:"))
@@ -99,30 +145,30 @@ async def change_artist(callback: CallbackQuery):
 
     index = int(callback.data.split(":")[1])
 
-    artists = await get_artists()
+    artist, total = await get_artists_page(index)
 
-    if not 0 <= index < len(artists):
+    if artist is None:
 
         await callback.answer(
-            "Анкета недоступна.",
+            "Анкета недоступна. "
+            "Откройте каталог заново.",
             show_alert=True
         )
         return
 
-    artist = artists[index]
-
     await callback.answer()
 
     await callback.message.edit_text(
+
         await artist_text(artist),
+
         reply_markup=catalog_menu(
             index,
-            len(artists),
+            total,
             artist["user_id"],
             artist["username"]
         )
     )
-
 
 # Просмотр чужого портфолио
 @router.callback_query(
@@ -247,29 +293,45 @@ async def search_by_price(
 
 
 # Отображение результатов
-async def show_search_results(message, artists):
+async def show_search_results(
+    message,
+    user_id,
+    **filters
+):
 
-    if not artists:
-        await message.answer(
-            "😔 Подходящие художники не найдены."
-        )
-        return
-
-    await message.answer(
-        f"🔎 Найдено художников: {len(artists)}\n"
-        f"Показано: {min(len(artists), 10)}"
+    artist, total = await search_artists_page(
+        index=0,
+        **filters
     )
 
-    for artist in artists[:10]:
+    if artist is None:
 
         await message.answer(
-            await artist_text(artist),
-            reply_markup=search_result_menu(
-                artist["user_id"],
-                artist["username"]
-            )
+            "😔 Подходящие художники не найдены.",
+            reply_markup=search_menu
         )
 
+        return
+
+    search_id = save_search(
+        user_id,
+        filters
+    )
+
+    await message.answer(
+
+        f"🔎 Найдено художников: {total}\n\n"
+
+        + await artist_text(artist),
+
+        reply_markup=search_page_menu(
+            0,
+            total,
+            artist["user_id"],
+            artist["username"],
+            search_id
+        )
+    )
 
 # Получение псевдонима
 @router.message(SearchArtist.nickname, F.text)
@@ -281,18 +343,28 @@ async def find_nickname(
     nickname = message.text.strip()
 
     if not nickname:
-        await message.answer("Введите псевдоним.")
+
+        await message.answer(
+            "Введите псевдоним."
+        )
+
         return
 
-    artists = await search_artists(
-        nickname=nickname
-    )
+    if len(nickname) > 100:
+
+        await message.answer(
+            "Псевдоним слишком длинный."
+        )
+
+        return
 
     await state.clear()
 
-    await show_search_results(message, artists)
-
-
+    await show_search_results(
+        message,
+        message.from_user.id,
+        nickname=nickname
+    )
 
 
 # Получение максимальной цены
@@ -303,9 +375,11 @@ async def find_price(
 ):
 
     try:
+
         price = int(message.text)
 
         if not 1 <= price <= 10000000:
+
             raise ValueError
 
     except ValueError:
@@ -314,15 +388,16 @@ async def find_price(
             "❌ Введите положительное целое число "
             "до 10 000 000."
         )
-        return
 
-    artists = await search_artists(
-        max_price=price
-    )
+        return
 
     await state.clear()
 
-    await show_search_results(message, artists)
+    await show_search_results(
+        message,
+        message.from_user.id,
+        max_price=price
+    )
 
 
 # Проверка неправильного формата сообщения
@@ -334,9 +409,11 @@ async def invalid_search_input(message: Message):
         "Пожалуйста, отправьте текст."
     )
 
-@router.callback_query(F.data.startswith("filter_style:"))
+@router.callback_query(
+    F.data.startswith("filter_style:")
+)
 async def select_style(
-    callback: CallbackQuery,
+    callback: CallbackQuery
 ):
 
     style_key = callback.data.split(":")[1]
@@ -344,15 +421,15 @@ async def select_style(
     style = STYLES.get(style_key)
 
     if style is None:
+
         await callback.answer(
             "Стиль не найден.",
             show_alert=True
         )
+
         return
 
     await callback.answer()
-
-    artists = await search_artists(style=style)
 
     await callback.message.edit_text(
         f"🎨 Выбранный стиль: {style}"
@@ -360,9 +437,9 @@ async def select_style(
 
     await show_search_results(
         callback.message,
-        artists
+        callback.from_user.id,
+        style=style
     )
-
 
 @router.callback_query(F.data == "filter_style_cancel")
 async def cancel_style_search(
@@ -373,4 +450,77 @@ async def cancel_style_search(
 
     await callback.message.edit_text(
         "❌ Поиск отменён."
+    )
+
+@router.callback_query(
+    F.data.startswith("search_page:")
+)
+async def change_search_page(
+    callback: CallbackQuery
+):
+
+    _, search_id, index = callback.data.split(":")
+
+    index = int(index)
+
+    filters = get_search(
+        search_id,
+        callback.from_user.id
+    )
+
+    if filters is None:
+
+        await callback.answer(
+            "Поиск устарел. Выполните новый поиск.",
+            show_alert=True
+        )
+
+        return
+
+    artist, total = await search_artists_page(
+        index=index,
+        **filters
+    )
+
+    if artist is None:
+
+        await callback.answer(
+            "Анкета недоступна. "
+            "Выполните поиск заново.",
+            show_alert=True
+        )
+
+        return
+
+    await callback.answer()
+
+    await callback.message.edit_text(
+
+        f"🔎 Найдено художников: {total}\n\n"
+
+        + await artist_text(artist),
+
+        reply_markup=search_page_menu(
+            index,
+            total,
+            artist["user_id"],
+            artist["username"],
+            search_id
+        )
+    )
+
+@router.callback_query(
+    F.data == "new_artist_search"
+)
+async def new_artist_search(
+    callback: CallbackQuery
+):
+
+    await callback.answer()
+
+    await callback.message.edit_text(
+
+        "🔎 Выберите способ поиска художника:",
+
+        reply_markup=search_menu
     )
