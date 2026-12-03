@@ -311,9 +311,21 @@ async def application_portfolio(callback: CallbackQuery):
         )
         return
 
-    works = await get_portfolio(
-        application["artist_id"]
-    )
+    artist_id = application["artist_id"]
+
+    ban = await get_ban(artist_id)
+
+    artist = await get_artist(artist_id)
+
+    if ban or artist is None:
+
+        await callback.answer(
+            "Профиль художника недоступен.",
+            show_alert=True
+        )
+        return
+
+    works = await get_portfolio(artist_id)
 
     if not works:
 

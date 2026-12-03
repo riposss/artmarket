@@ -290,13 +290,19 @@ async def test_no_reminder_no_auto_cancel():
 
     results = await db.process_expired_cancellations()
 
-    assert len(results) == 1
-
-    assert results[0]["auto_cancelled"] is False
+    assert len(results) == 0
 
     deal = await db.get_deal(order_id)
 
     assert deal["status"] == "in_progress"
+
+    request = await db.get_cancellation(order_id)
+
+    assert request is not None
+
+    reminders = await db.get_due_reminders()
+
+    assert reminders[0]["id"] == request_id
 
 async def test_submitted_work_protected():
 
@@ -362,3 +368,42 @@ async def test_completion_closes_cancellation():
     results = await db.process_expired_cancellations()
 
     assert len(results) == 0
+
+async def test_late_reminder_protection():
+
+    order_id, request_id = await create_cancel_request()
+
+    await change_request_time(request_id, 72)
+
+    await db.mark_cancellation_reminder(
+        request_id, True
+    )
+
+    results = await db.process_expired_cancellations()
+
+    assert len(results) == 0
+
+    deal = await db.get_deal(order_id)
+
+    assert deal["status"] == "in_progress"
+
+
+async def test_failed_reminder_no_auto_cancel():
+
+    order_id, request_id = await create_cancel_request()
+
+    await change_request_time(request_id, 49)
+
+    await db.mark_cancellation_reminder(
+        request_id, False
+    )
+
+    results = await db.process_expired_cancellations()
+
+    assert len(results) == 1
+
+    assert results[0]["auto_cancelled"] is False
+
+    deal = await db.get_deal(order_id)
+
+    assert deal["status"] == "in_progress"

@@ -56,19 +56,21 @@ cancel_menu = InlineKeyboardMarkup(
     ]
 )
 
-delete_profile_menu = InlineKeyboardMarkup(
-    inline_keyboard=[
-        [
-            InlineKeyboardButton(
-                text="🗑 Да, удалить профиль",
-                callback_data="confirm_delete_profile"
-            )
-        ],
-        [
-            InlineKeyboardButton(
-                text="⬅️ Отмена",
-                callback_data="abort_delete_profile"
-            )
+def delete_profile_menu(token):
+
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(
+                    text="🗑 Да, удалить профиль",
+                    callback_data=f"confirm_delete_profile:{token}"
+                )
+            ],
+            [
+                InlineKeyboardButton(
+                    text="⬅️ Отмена",
+                    callback_data=f"abort_delete_profile:{token}"
+                )
+            ]
         ]
-    ]
-)
+    )

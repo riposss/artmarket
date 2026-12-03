@@ -332,6 +332,17 @@ async def init_db():
                 INTEGER NOT NULL DEFAULT 0
             """)
 
+        await db.execute("""
+            CREATE TABLE IF NOT EXISTS admin_logs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                admin_id INTEGER NOT NULL,
+                action TEXT NOT NULL,
+                target_id INTEGER NOT NULL,
+                details TEXT,
+                created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+            )
+        """)
+
         await db.commit()
 
 
@@ -506,20 +517,39 @@ async def add_favorite(user_id, artist_id):
             INSERT OR IGNORE INTO favorites (
                 user_id, artist_id
             )
+
             SELECT ?, ?
+
             WHERE EXISTS (
-                SELECT 1 FROM users WHERE id = ?
+                SELECT 1 FROM users
+                WHERE id = ?
             )
+
             AND EXISTS (
-                SELECT 1 FROM artists WHERE user_id = ?
+                SELECT 1 FROM artists
+                WHERE user_id = ?
                 AND is_deleted = 0
+
+                AND user_id NOT IN (
+                    SELECT user_id FROM banned_users
+                )
             )
-        """, (user_id, artist_id, user_id, artist_id))
+
+            AND ? NOT IN (
+                SELECT user_id FROM banned_users
+            )
+
+        """, (
+            user_id,
+            artist_id,
+            user_id,
+            artist_id,
+            user_id
+        ))
 
         await db.commit()
 
         return cursor.rowcount == 1
-
 
 async def remove_favorite(user_id, artist_id):
 
@@ -1459,10 +1489,23 @@ async def get_platform_stats():
 
     queries = {
         "users": "SELECT COUNT(*) FROM users",
-        "artists": "SELECT COUNT(*) FROM artists",
-        "artworks": "SELECT COUNT(*) FROM portfolio",
-        "orders": "SELECT COUNT(*) FROM orders",
+
+        "artists": """
+            SELECT COUNT(*) FROM artists
+            WHERE is_deleted = 0
+        """,
+
+        "artworks": """
+            SELECT COUNT(*) FROM portfolio
+        """,
+
+        "orders": """
+            SELECT COUNT(*) FROM orders
+            WHERE status != 'deleted'
+        """,
+
         "likes": "SELECT COUNT(*) FROM likes",
+
         "banned": "SELECT COUNT(*) FROM banned_users",
 
         "completed": """
@@ -1775,8 +1818,7 @@ async def get_due_reminders():
             AND cancellation_requests.created_at
                 <= datetime('now', '-24 hours')
 
-            AND cancellation_requests.created_at
-                > datetime('now', '-48 hours')
+
 
         """) as cursor:
 
@@ -1844,10 +1886,14 @@ async def process_expired_cancellations():
                 <= datetime('now', '-48 hours')
 
             AND (
-                cancellation_requests.reminder_at IS NULL
+                cancellation_requests.reminder_sent = -1
 
-                OR cancellation_requests.reminder_at
-                    <= datetime('now', '-24 hours')
+                OR (
+                    cancellation_requests.reminder_sent = 1
+
+                    AND cancellation_requests.reminder_at
+                        <= datetime('now', '-24 hours')
+                )
             )
 
         """) as cursor:
@@ -2533,3 +2579,47 @@ async def delete_user_order(order_id, user_id):
             "status": status,
             "artists": notified_artists
         }
+
+async def add_admin_log(
+    admin_id,
+    action,
+    target_id,
+    details=None
+):
+
+    async with get_db() as db:
+
+        await db.execute("""
+            INSERT INTO admin_logs (
+                admin_id,
+                action,
+                target_id,
+                details
+            )
+            VALUES (?, ?, ?, ?)
+
+        """, (
+            admin_id,
+            action,
+            target_id,
+            details
+        ))
+
+        await db.commit()
+
+
+async def get_admin_logs():
+
+    async with get_db() as db:
+
+        db.row_factory = aiosqlite.Row
+
+        async with db.execute("""
+            SELECT *
+            FROM admin_logs
+            ORDER BY id DESC
+            LIMIT 10
+
+        """) as cursor:
+
+            return await cursor.fetchall()

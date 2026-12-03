@@ -7,6 +7,7 @@ from database.db import get_artist_stats
 from database.db import toggle_availability
 from database.db import delete_artist_profile
 from keyboards.profile import delete_profile_menu
+from secrets import token_hex
 
 from states.profile import ArtistProfile
 
@@ -382,7 +383,8 @@ async def change_availability(
     F.data == "delete_artist_profile"
 )
 async def ask_delete_profile(
-    callback: CallbackQuery
+    callback: CallbackQuery,
+    state: FSMContext
 ):
 
     artist = await get_artist(
@@ -397,9 +399,16 @@ async def ask_delete_profile(
         )
         return
 
+    token = token_hex(8)
+
+    await state.update_data(
+        delete_profile_token=token
+    )
+
     await callback.answer()
 
     await callback.message.answer(
+
         "⚠️ Удаление профиля художника\n\n"
 
         "Ваша анкета исчезнет из каталога.\n"
@@ -414,16 +423,33 @@ async def ask_delete_profile(
 
         "Вы уверены?",
 
-        reply_markup=delete_profile_menu
+        reply_markup=delete_profile_menu(token)
     )
 
 @router.callback_query(
-    F.data == "confirm_delete_profile"
+    F.data.startswith("confirm_delete_profile:")
 )
 async def confirm_delete_profile(
     callback: CallbackQuery,
     state: FSMContext
 ):
+
+    token = callback.data.split(":")[1]
+
+    data = await state.get_data()
+
+    if data.get("delete_profile_token") != token:
+
+        await callback.answer(
+            "Подтверждение устарело. "
+            "Запросите удаление заново.",
+            show_alert=True
+        )
+        return
+
+    await state.update_data(
+        delete_profile_token=None
+    )
 
     result = await delete_artist_profile(
         callback.from_user.id
@@ -457,6 +483,7 @@ async def confirm_delete_profile(
     )
 
     await callback.message.edit_text(
+
         "✅ Профиль художника успешно удалён.\n\n"
 
         "Вы можете продолжать пользоваться "
@@ -467,11 +494,28 @@ async def confirm_delete_profile(
     )
 
 @router.callback_query(
-    F.data == "abort_delete_profile"
+    F.data.startswith("abort_delete_profile:")
 )
 async def abort_delete_profile(
-    callback: CallbackQuery
+    callback: CallbackQuery,
+    state: FSMContext
 ):
+
+    token = callback.data.split(":")[1]
+
+    data = await state.get_data()
+
+    if data.get("delete_profile_token") != token:
+
+        await callback.answer(
+            "Запрос уже неактуален.",
+            show_alert=True
+        )
+        return
+
+    await state.update_data(
+        delete_profile_token=None
+    )
 
     await callback.answer()
 

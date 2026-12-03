@@ -213,3 +213,123 @@ async def test_updated_rules_require_acceptance():
     assert await db.has_accepted_rules(
         1001, 2
     )
+
+async def test_cannot_favorite_banned_artist():
+
+    await create_test_artwork()
+
+    await db.ban_user(
+        1001,
+        "Нарушение правил"
+    )
+
+    result = await db.add_favorite(
+        2001,
+        1001
+    )
+
+    assert result is False
+
+
+async def test_banned_user_cannot_add_favorite():
+
+    await create_test_artwork()
+
+    await db.ban_user(
+        2001,
+        "Нарушение правил"
+    )
+
+    result = await db.add_favorite(
+        2001,
+        1001
+    )
+
+    assert result is False
+
+
+async def test_deleted_artist_not_in_stats():
+
+    await create_test_artist()
+
+    stats = await db.get_platform_stats()
+
+    assert stats["artists"] == 1
+
+    await db.delete_artist_profile(1001)
+
+    stats = await db.get_platform_stats()
+
+    assert stats["artists"] == 0
+
+
+async def test_deleted_order_not_in_stats():
+
+    order_id = await create_test_order()
+
+    stats = await db.get_platform_stats()
+
+    assert stats["orders"] == 1
+
+    await db.delete_user_order(
+        order_id,
+        2001
+    )
+
+    stats = await db.get_platform_stats()
+
+    assert stats["orders"] == 0
+
+async def test_admin_log():
+
+    await db.add_admin_log(
+        9999,
+        "ban",
+        1001,
+        "Тестовая блокировка"
+    )
+
+    logs = await db.get_admin_logs()
+
+    assert len(logs) == 1
+
+    assert logs[0]["admin_id"] == 9999
+    assert logs[0]["action"] == "ban"
+    assert logs[0]["target_id"] == 1001
+
+
+async def test_admin_logs_order():
+
+    await db.add_admin_log(
+        9999,
+        "ban",
+        1001
+    )
+
+    await db.add_admin_log(
+        9999,
+        "unban",
+        1001
+    )
+
+    logs = await db.get_admin_logs()
+
+    assert len(logs) == 2
+
+    assert logs[0]["action"] == "unban"
+    assert logs[1]["action"] == "ban"
+
+
+async def test_admin_logs_limit():
+
+    for i in range(15):
+
+        await db.add_admin_log(
+            9999,
+            "ban",
+            1000 + i
+        )
+
+    logs = await db.get_admin_logs()
+
+    assert len(logs) == 10

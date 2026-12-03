@@ -26,6 +26,11 @@ def admin_menu():
         callback_data="admin_unban"
     )
 
+    builder.button(
+        text="📋 Журнал действий",
+        callback_data="admin_logs"
+    )
+
     builder.adjust(2)
 
     return builder.as_markup()

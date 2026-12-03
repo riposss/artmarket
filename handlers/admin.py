@@ -7,6 +7,10 @@ from aiogram.types import (
     InlineKeyboardMarkup,
     InlineKeyboardButton
 )
+from database.db import (
+    add_admin_log,
+    get_admin_logs
+)
 
 from config import ADMIN_ID
 from states.admin import AdminAction
@@ -246,10 +250,23 @@ async def ban_report_user(
     reason = f"Нарушение правил ArtMarket. Жалоба #{report_id}"
 
     await ban_user(owner, reason)
+    await add_admin_log(
+        callback.from_user.id,
+        "ban",
+        owner,
+        reason
+    )
 
     await resolve_report(
         report_id,
         "resolved"
+    )
+
+    await add_admin_log(
+        callback.from_user.id,
+        "report_resolved",
+        report_id,
+        "Нарушитель заблокирован"
     )
 
     await callback.answer(
@@ -299,6 +316,12 @@ async def finish_report(callback: CallbackQuery):
             "Жалоба уже обработана."
         )
         return
+
+    await add_admin_log(
+        callback.from_user.id,
+        f"report_{status}",
+        report_id
+    )
 
     await callback.answer("Готово!")
 
@@ -390,6 +413,12 @@ async def input_ban_reason(
     user_id = data["user_id"]
 
     await ban_user(user_id, reason)
+    await add_admin_log(
+        message.from_user.id,
+        "ban",
+        user_id,
+        reason
+    )
 
     await state.clear()
 
@@ -450,6 +479,12 @@ async def input_unban_id(
             "Пользователь не был заблокирован."
         )
         return
+    
+    await add_admin_log(
+        message.from_user.id,
+        "unban",
+        user_id
+    )
 
     await message.answer(
         f"🔓 Пользователь {user_id} разблокирован.",
@@ -512,6 +547,7 @@ async def confirm_delete_artwork(
             ]
         ]
     )
+
 
     await callback.answer()
 
@@ -578,6 +614,20 @@ async def admin_delete_artwork(
         "resolved"
     )
 
+    await add_admin_log(
+        callback.from_user.id,
+        "delete_artwork",
+        artwork_id,
+        f"Жалоба #{report_id}"
+    )
+
+    await add_admin_log(
+        callback.from_user.id,
+        "report_resolved",
+        report_id,
+        "Рисунок удалён"
+    )
+
     await callback.answer("Рисунок удалён.")
 
     await callback.message.edit_text(
@@ -604,3 +654,46 @@ async def cancel_delete_artwork(
     await callback.message.edit_text(
         "❌ Удаление отменено."
     )
+
+@router.callback_query(F.data == "admin_logs")
+async def show_admin_logs(callback: CallbackQuery):
+
+    logs = await get_admin_logs()
+
+    if not logs:
+
+        await callback.answer(
+            "Журнал пока пуст.",
+            show_alert=True
+        )
+        return
+
+    actions = {
+        "ban": "🚫 Блокировка",
+        "unban": "🔓 Разблокировка",
+        "delete_artwork": "🗑 Удаление рисунка",
+        "report_resolved": "✅ Жалоба обработана",
+        "report_rejected": "❌ Жалоба отклонена"
+    }
+
+    await callback.answer()
+
+    await callback.message.answer(
+        "📋 Последние действия администрации"
+    )
+
+    for log in logs:
+
+        action = actions.get(
+            log["action"],
+            log["action"]
+        )
+
+        await callback.message.answer(
+            f"{action}\n\n"
+            f"ID записи: {log['id']}\n"
+            f"Администратор: {log['admin_id']}\n"
+            f"ID объекта: {log['target_id']}\n"
+            f"Причина: {log['details'] or 'Не указана'}\n"
+            f"📅 {log['created_at']} UTC"
+        )
