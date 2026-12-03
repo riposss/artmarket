@@ -32,4 +32,4 @@ logs/
 # Testing
 .pytest_cache/
 .coverage
-htmlcov/
+htmlcov/.env.save
