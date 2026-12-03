@@ -33,3 +33,7 @@ logs/
 .pytest_cache/
 .coverage
 htmlcov/.env.save
+
+.env
+.env.*
+!.env.example
